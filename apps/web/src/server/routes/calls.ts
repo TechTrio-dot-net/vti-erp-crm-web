@@ -3,7 +3,7 @@ import { and, count, desc, eq, isNull, sql, type SQL } from 'drizzle-orm';
 import { db } from '../db/index';
 import { bdmIdleReasons, callLogs, callRecordings, leadFollowups, leads, mobileDevices, users, type CallDirection } from '../db/schema';
 import { authMiddleware, type AuthRequest } from '../lib/auth';
-import { BDM_ROLE, bdmScope, dateRange, isCrmAdmin, localDate, normalizePhone, requireCrm, requireCrmAdmin } from '../lib/crm';
+import { BDM_ROLE, bdmScope, dateRange, isCrmAdmin, localDate, normalizePhone, requireCrm, requireCrmAdmin, resolveLeadPhone } from '../lib/crm';
 import { HttpError, optionalId, sendError, uuidParam } from '../lib/http';
 import { linkCallsToLead, recordDeviceCalls, type IncomingCall } from '../services/calls';
 import { exotelConfigured, exotelStatus, startExotelCall } from '../services/exotel';
@@ -433,7 +433,7 @@ router.get('/telephony', async (req: AuthRequest, res) => {
 async function leadForCall(req: AuthRequest, res: Response) {
   const leadId = optionalId(req.body?.leadId, 'leadId');
   if (!leadId) throw new HttpError(400, 'leadId is required');
-  const [lead] = await db.select({ id: leads.id, phone: leads.phone, assignedTo: leads.assignedTo, name: sql<string>`coalesce(${leads.contactName}, ${leads.companyName})` }).from(leads).where(eq(leads.id, leadId)).limit(1);
+  const [lead] = await db.select({ id: leads.id, phone: leads.phone, notes: leads.notes, assignedTo: leads.assignedTo, name: sql<string>`coalesce(${leads.contactName}, ${leads.companyName})` }).from(leads).where(eq(leads.id, leadId)).limit(1);
   if (!lead) {
     res.status(404).json({ message: 'Lead not found' });
     return null;
@@ -442,8 +442,9 @@ async function leadForCall(req: AuthRequest, res: Response) {
     res.status(403).json({ message: 'This lead is assigned to someone else' });
     return null;
   }
-  if (!lead.phone) throw new HttpError(400, 'This lead has no mobile number');
-  return lead;
+  const phone = resolveLeadPhone(lead.phone, lead.notes);
+  if (!phone) throw new HttpError(400, 'This lead has no mobile number');
+  return { ...lead, phone };
 }
 
 const NO_PHONE_MESSAGE = 'Your phone isn\'t connected. Open the Voice Tunes India app on your phone, sign in and allow the Phone permission.';

@@ -67,8 +67,18 @@ describe('Android app', () => {
   });
 
   it('dials a lead when Call is clicked on the website', async () => {
-    const [lead] = await db.insert(leads).values({ companyName: 'Dial Co', phone: '9876500000', phoneNormalized: '9876500000', assignedTo: userId }).returning();
+    const [lead] = await db.insert(leads).values({
+      companyName: 'Dial Co',
+      phone: 'srindustrialisr@gmail.com',
+      email: 'roshan kumar',
+      notes: 'company name: +91 79799 5950',
+      assignedTo: userId,
+    }).returning();
     const { body: login } = await mobile('/auth/login').send({ username: 'KR_01', password: PASSWORD }).expect(200);
+    const list = await api().get('/api/crm/leads?status=open').set('Authorization', `Bearer ${login.token}`).expect(200);
+    expect(list.body.rows[0]).toMatchObject({ phone: '+91 79799 5950', email: null });
+    const detail = await api().get(`/api/crm/leads/${lead.id}`).set('Authorization', `Bearer ${login.token}`).expect(200);
+    expect(detail.body).toMatchObject({ phone: '+91 79799 5950', email: null });
 
     // The phone's long poll is waiting…
     const poll = mobile('/calls/dialer/poll', login.token).send({ deviceId: 'android-test-1', deviceName: 'Pixel', appVersion: '1.1.0', canDial: true }).then((r) => r);
@@ -79,7 +89,7 @@ describe('Android app', () => {
 
     const polled = await poll;
     expect(polled.status).toBe(200);
-    expect(polled.body.request).toMatchObject({ phone: '9876500000', name: 'Dial Co' });
+    expect(polled.body.request).toMatchObject({ phone: '+91 79799 5950', name: 'Dial Co' });
 
     // The phone reports that it started dialling, and the website hears about it
     await mobile(`/calls/dialer/${polled.body.request.id}/result`, login.token).send({ status: 'dialing' }).expect(200);

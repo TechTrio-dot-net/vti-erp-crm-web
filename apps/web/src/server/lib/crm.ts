@@ -73,6 +73,39 @@ export function normalizePhone(phone: unknown): string | null {
   return digits.length >= 6 ? digits.slice(-10) : null;
 }
 
+export function isPhoneNumber(value: unknown): value is string {
+  if (typeof value !== 'string') return false;
+  const text = value.trim();
+  if (!/^\+?\d[\d\s().-]*$/.test(text)) return false;
+  const digits = text.replace(/\D/g, '');
+  return digits.length >= 10 && digits.length <= 15;
+}
+
+export function isEmailAddress(value: unknown): value is string {
+  return typeof value === 'string' && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value.trim());
+}
+
+export function phoneFromNotes(notes: string | null | undefined): string | null {
+  for (const line of notes?.split(/\r?\n/) ?? []) {
+    const value = line.match(/:\s*(\+?\d[\d\s().-]*)\s*$/)?.[1]?.trim();
+    if (value && isPhoneNumber(value)) return value;
+  }
+  return null;
+}
+
+export function resolveLeadPhone(phone: string | null | undefined, notes?: string | null): string | null {
+  if (isPhoneNumber(phone)) return phone.trim();
+  return phoneFromNotes(notes);
+}
+
+export function resolveLeadContacts<T extends { phone: string | null; email: string | null; notes?: string | null }>(lead: T): T {
+  return {
+    ...lead,
+    phone: resolveLeadPhone(lead.phone, lead.notes),
+    email: isEmailAddress(lead.email) ? lead.email : null,
+  };
+}
+
 /** `column` converted to the business-local calendar date */
 export const localDate = (column: PgColumn | SQL) => sql`(${column} AT TIME ZONE ${APP_TIMEZONE})::date`;
 

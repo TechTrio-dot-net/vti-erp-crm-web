@@ -83,7 +83,8 @@ export function sendError(res: Response, err: unknown, fallbackMessage: string):
     return;
   }
   // Drizzle wraps driver errors in DrizzleQueryError with the pg error as `cause`
-  const pgErr = ((err as { cause?: unknown })?.cause ?? err) as { code?: string; detail?: string; message?: string };
+  const cause = (err as { cause?: unknown })?.cause;
+  const pgErr = (cause ?? err) as { code?: string; detail?: string; message?: string };
   switch (pgErr?.code) {
     case '23505':
       res.status(409).json({ message: 'A record with these details already exists' });
@@ -104,6 +105,8 @@ export function sendError(res: Response, err: unknown, fallbackMessage: string):
       res.status(400).json({ message: 'Invalid value in request' });
       return;
   }
-  console.error(`[API] ${fallbackMessage}:`, pgErr?.message ?? err);
+  const errorMessage = pgErr?.message?.trim();
+  const errorStack = cause instanceof Error ? cause.stack : err instanceof Error ? err.stack : undefined;
+  console.error(`[API] ${fallbackMessage}:`, errorMessage || errorStack || err);
   res.status(500).json({ message: fallbackMessage });
 }

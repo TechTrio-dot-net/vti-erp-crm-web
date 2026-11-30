@@ -26,6 +26,8 @@ import {
   isDateString,
   localDate,
   normalizePhone,
+  resolveLeadContacts,
+  resolveLeadPhone,
   requireCrm,
   todayLocal,
 } from '../lib/crm';
@@ -122,7 +124,7 @@ router.get('/leads', async (req: AuthRequest, res) => {
       leadQuery().where(where).orderBy(...order).limit(limit).offset((page - 1) * limit),
       db.select({ total: count() }).from(leads).where(where),
     ]);
-    res.json({ rows, total, page, limit });
+    res.json({ rows: rows.map(resolveLeadContacts), total, page, limit });
   } catch (err) {
     sendError(res, err, 'Failed to fetch leads');
   }
@@ -169,7 +171,7 @@ router.get('/search', async (req: AuthRequest, res) => {
       )
       .orderBy(desc(leads.createdAt))
       .limit(10);
-    res.json(rows);
+    res.json(rows.map(resolveLeadContacts));
   } catch (err) {
     sendError(res, err, 'Search failed');
   }
@@ -221,7 +223,13 @@ router.get('/leads/:id', async (req: AuthRequest, res) => {
         .orderBy(desc(callLogs.startedAt))
         .limit(100),
     ]);
-    res.json({ ...detail, followups, assignments, whatsapp, calls });
+    res.json({
+      ...resolveLeadContacts(detail),
+      followups,
+      assignments,
+      whatsapp,
+      calls,
+    });
   } catch (err) {
     sendError(res, err, 'Failed to fetch lead');
   }
@@ -304,9 +312,10 @@ router.post('/leads/:id/whatsapp', async (req: AuthRequest, res) => {
   try {
     const lead = await loadLead(req, res, req.params.id as string);
     if (!lead) return;
-    if (!lead.phoneNormalized) throw new HttpError(400, 'This lead has no mobile number');
+    const phone = resolveLeadPhone(lead.phone, lead.notes);
+    if (!phone) throw new HttpError(400, 'This lead has no mobile number');
     const message = typeof req.body?.message === 'string' ? req.body.message.trim() : '';
-    const digits = (lead.phone ?? '').replace(/\D/g, '');
+    const digits = phone.replace(/\D/g, '');
     const waNumber = digits.length === 10 ? `91${digits}` : digits.replace(/^0+/, '');
     await db.insert(whatsappLogs).values({ leadId: lead.id, userId: req.user!.id, phone: waNumber, message: message || null });
     res.status(201).json({ url: `https://wa.me/${waNumber}${message ? `?text=${encodeURIComponent(message)}` : ''}` });

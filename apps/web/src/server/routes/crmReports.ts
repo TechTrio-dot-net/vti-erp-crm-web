@@ -12,6 +12,7 @@ import {
   isDateString,
   requireCrm,
   requireCrmAdmin, requireCrmAdminOrCoordination,
+  resolveLeadPhone,
   todayLocal,
 } from '../lib/crm';
 import { HttpError, optionalId, sendError } from '../lib/http';
@@ -608,8 +609,11 @@ router.get('/lead-summary/leads', requireCrmAdmin, async (req: AuthRequest, res)
     if (!isDateString(q.from) || !isDateString(q.to)) throw new HttpError(400, 'from and to are required');
     const user = optionalId(q.user, 'user');
     const division = optionalId(q.division, 'division');
-    const data = await rows(sql`
-      SELECT l.id, coalesce(nullif(btrim(l.contact_name), ''), l.company_name) AS name, l.phone, l.source, l.campaign, l.stage, l.status_label AS "statusLabel",
+    const data = await rows<{
+      id: string; name: string; phone: string | null; notes: string | null; source: string | null; campaign: string | null;
+      stage: string; statusLabel: string | null; createdAt: Date; firstContactAt: Date | null; nextFollowupAt: Date | null; assignedName: string;
+    }>(sql`
+      SELECT l.id, coalesce(nullif(btrim(l.contact_name), ''), l.company_name) AS name, l.phone, l.notes, l.source, l.campaign, l.stage, l.status_label AS "statusLabel",
         l.created_at AS "createdAt", l.first_contact_at AS "firstContactAt", l.next_followup_at AS "nextFollowupAt", u.name AS "assignedName"
       FROM leads l JOIN users u ON u.id = l.assigned_to
       WHERE ${day('l.created_at')} BETWEEN ${q.from} AND ${q.to}
@@ -618,7 +622,7 @@ router.get('/lead-summary/leads', requireCrmAdmin, async (req: AuthRequest, res)
         ${q.pending === '1' ? sql`AND l.first_contact_at IS NULL` : sql``}
         ${q.manual === 'no' ? sql`AND NOT l.is_manual` : q.manual === 'only' ? sql`AND l.is_manual` : sql``}
       ORDER BY l.created_at DESC LIMIT 2000`);
-    res.json({ rows: data });
+    res.json({ rows: data.map(({ notes, ...lead }) => ({ ...lead, phone: resolveLeadPhone(lead.phone, notes) })) });
   } catch (err) {
     sendError(res, err, 'Failed to load the leads');
   }

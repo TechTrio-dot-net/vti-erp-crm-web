@@ -2,6 +2,7 @@ import crypto from 'crypto';
 import { and, asc, eq, inArray, sql } from 'drizzle-orm';
 import { db } from '../db/index';
 import { leadImports, leadSourceBdms, leadSources, users, type LeadSourceConfig } from '../db/schema';
+import { isEmailAddress, isPhoneNumber } from '../lib/crm';
 import { readSheetRows } from './googleSheets';
 import { intakeLead } from './leadIntake';
 import { notifyAssignees } from './leadAssignment';
@@ -36,11 +37,21 @@ const clean = (value: unknown) => (value == null ? '' : String(value).trim().rep
 export function mapLeadFields(raw: Record<string, unknown>) {
   const byKey = new Map(Object.entries(raw).map(([k, v]) => [normalizeKey(k), v]));
   const used = new Set<string>();
-  const pick = (field: string) => {
+  const pick = (field: string, isValid: (value: string) => boolean = () => true) => {
     for (const alias of FIELD_ALIASES[field]) {
       const key = normalizeKey(alias);
       const value = clean(byKey.get(key));
-      if (value) {
+      if (value && isValid(value)) {
+        used.add(key);
+        return value;
+      }
+    }
+    return '';
+  };
+  const phoneFromExtraField = () => {
+    for (const [key, rawValue] of byKey) {
+      const value = clean(rawValue);
+      if (!used.has(key) && !IGNORED_EXTRA.has(key) && isPhoneNumber(value)) {
         used.add(key);
         return value;
       }
@@ -54,8 +65,8 @@ export function mapLeadFields(raw: Record<string, unknown>) {
   const mapped = {
     externalId: pick('externalId'),
     name: pick('name') || [first, last].filter(Boolean).join(' '),
-    phone: pick('phone'),
-    email: pick('email'),
+    phone: pick('phone', isPhoneNumber) || phoneFromExtraField(),
+    email: pick('email', isEmailAddress),
     city: pick('city'),
     campaign: pick('campaign'),
     adName: pick('adName'),
