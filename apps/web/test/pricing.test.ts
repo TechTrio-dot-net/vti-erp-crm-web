@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { eq } from 'drizzle-orm';
 import { pricingRules, services } from '../src/server/db/schema';
-import { SERVICE_SOCIAL_MEDIA_MARKETING, SERVICE_VOICE_OVER, SERVICE_WEBSITE } from '../src/server/erp/catalog';
+import { SERVICE_SOCIAL_MEDIA, SERVICE_SOCIAL_MEDIA_MARKETING, SERVICE_VOICE_OVER, SERVICE_WEBSITE } from '../src/server/erp/catalog';
 import { updateSettings } from '../src/server/erp/settings';
 import {
   ROLE,
@@ -270,6 +270,23 @@ describe('Pricing', () => {
       ).expect(200);
 
       expect(body.data.subtotal).toBe('61000.00');
+    });
+
+    it('prices social media at the entered price, separately from social media marketing', async () => {
+      const { body } = await calculate(
+        admin,
+        { service_id: await serviceIdOf(SERVICE_SOCIAL_MEDIA), custom_price: 8000, quantity: 2 },
+        { service_id: await serviceIdOf(SERVICE_SOCIAL_MEDIA_MARKETING), custom_price: 12000, quantity: 1 }
+      ).expect(200);
+
+      expect(body.data.items[0].unit).toBe('per_unit');
+      expect(body.data.items[0].line_total).toBe('16000.00');
+      expect(body.data.subtotal).toBe('28000.00');
+    });
+
+    it('needs a price for social media', async () => {
+      const { body } = await calculate(admin, { service_id: await serviceIdOf(SERVICE_SOCIAL_MEDIA), quantity: 1 }).expect(422);
+      expect(body.errors['items.0.custom_price']).toEqual(['Please enter the price for Social Media.']);
     });
 
     it('refuses a price of zero', async () => {

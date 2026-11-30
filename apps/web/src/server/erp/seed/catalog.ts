@@ -16,6 +16,7 @@ import {
 import {
   DEFAULT_SERVICE_FIELDS,
   SERVICE_DUBBING,
+  SERVICE_SOCIAL_MEDIA,
   SERVICE_SOCIAL_MEDIA_MARKETING,
   SERVICE_VIDEO_EDITING,
   SERVICE_VOICE_OVER,
@@ -94,6 +95,7 @@ const SERVICES: [string, string][] = [
   [SERVICE_VOICE_OVER, 'Voice Over'],
   [SERVICE_DUBBING, 'Dubbing'],
   [SERVICE_SOCIAL_MEDIA_MARKETING, 'Social Media Marketing'],
+  [SERVICE_SOCIAL_MEDIA, 'Social Media'],
   [SERVICE_WEBSITE, 'Website'],
 ];
 
@@ -135,7 +137,7 @@ async function ensureRule(values: typeof pricingRules.$inferInsert): Promise<voi
 }
 
 /**
- * The five services and Voice Tunes India's real catalog: languages, voice over / dubbing artists with
+ * The six services and Voice Tunes India's real catalog: languages, voice over / dubbing artists with
  * their per-minute rates, and the video editors, performers and video types with their rates.
  * Idempotent: nothing already present is overwritten, so admin edits survive a re-run.
  */

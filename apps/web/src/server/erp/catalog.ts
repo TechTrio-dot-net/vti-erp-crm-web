@@ -4,6 +4,8 @@ export const SERVICE_VIDEO_EDITING = 'video-editing';
 export const SERVICE_VOICE_OVER = 'voice-over';
 export const SERVICE_DUBBING = 'dubbing';
 export const SERVICE_SOCIAL_MEDIA_MARKETING = 'social-media-marketing';
+/** Social media work on its own, quoted like Social Media Marketing (entered price × quantity) */
+export const SERVICE_SOCIAL_MEDIA = 'social-media';
 export const SERVICE_WEBSITE = 'website';
 
 export const SERVICE_STATUSES = ['active', 'coming_soon', 'inactive'] as const;

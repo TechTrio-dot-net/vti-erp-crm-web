@@ -294,7 +294,7 @@ describe('Quotations', () => {
       const employee = await actingAsRole(ROLE.EMPLOYEE);
       const { body } = await as(employee).get('/api/v1/lookups/quotation-form').expect(200);
 
-      expect(body.data.services).toHaveLength(5);
+      expect(body.data.services).toHaveLength(6);
       const services: Record<string, Record<string, unknown>> = Object.fromEntries(body.data.services.map((s: { slug: string }) => [s.slug, s]));
 
       // Voice over is open to employees...
@@ -308,6 +308,12 @@ describe('Quotations', () => {
       // Quoted at a price entered on the quotation
       expect(services['social-media-marketing'].is_quotable).toBe(true);
       expect(services['social-media-marketing'].fields).toEqual([]);
+      // ...as is Social Media, its own service listed right after Social Media Marketing
+      expect(services['social-media'].name).toBe('Social Media');
+      expect(services['social-media'].is_quotable).toBe(true);
+      expect(services['social-media'].fields).toEqual([]);
+      const slugs = body.data.services.map((s: { slug: string }) => s.slug);
+      expect(slugs.indexOf('social-media')).toBe(slugs.indexOf('social-media-marketing') + 1);
       expect(body.data.tax.rate).toBe(18);
 
       await as(employee).get('/api/v1/voice-artists').expect(200);
