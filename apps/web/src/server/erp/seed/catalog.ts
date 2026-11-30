@@ -99,6 +99,36 @@ const SERVICES: [string, string][] = [
   [SERVICE_WEBSITE, 'Website'],
 ];
 
+/**
+ * Services added after the catalog first shipped. Runs on every deploy (ensureErpDefaults) so an existing
+ * catalog gets them; a fresh database has no catalog yet and gets them from seedCatalog instead.
+ * Idempotent: an existing service with the same slug or name is kept (and adopted), never duplicated.
+ */
+export async function ensureAddedServices(): Promise<void> {
+  const added = await db.transaction(async (tx) => {
+    const [existing] = await tx
+      .select({ id: services.id, slug: services.slug })
+      .from(services)
+      .where(sql`${services.slug} = ${SERVICE_SOCIAL_MEDIA} OR lower(${services.name}) = 'social media'`)
+      .limit(1);
+    if (existing) {
+      if (existing.slug === SERVICE_SOCIAL_MEDIA) return false;
+      await tx.update(services).set({ slug: SERVICE_SOCIAL_MEDIA }).where(eq(services.id, existing.id));
+      return true;
+    }
+    // Listed right after Social Media Marketing; without it the catalog isn't seeded yet
+    const [marketing] = await tx.select({ sortOrder: services.sortOrder }).from(services).where(eq(services.slug, SERVICE_SOCIAL_MEDIA_MARKETING)).limit(1);
+    if (!marketing) return false;
+    await tx
+      .update(services)
+      .set({ sortOrder: sql`${services.sortOrder} + 1` })
+      .where(sql`${services.sortOrder} > ${marketing.sortOrder}`);
+    await tx.insert(services).values({ slug: SERVICE_SOCIAL_MEDIA, name: 'Social Media', sortOrder: marketing.sortOrder + 1 });
+    return true;
+  });
+  if (added) flushLookups();
+}
+
 /** A service by slug; an existing CRM service with the same name is adopted rather than duplicated */
 async function ensureService(slug: string, name: string, order: number): Promise<string> {
   const [bySlug] = await db.select({ id: services.id }).from(services).where(eq(services.slug, slug)).limit(1);

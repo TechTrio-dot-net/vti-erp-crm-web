@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { eq } from 'drizzle-orm';
 import { pricingRules, services } from '../src/server/db/schema';
 import { SERVICE_SOCIAL_MEDIA, SERVICE_SOCIAL_MEDIA_MARKETING, SERVICE_VOICE_OVER, SERVICE_WEBSITE } from '../src/server/erp/catalog';
+import { ensureErpDefaults } from '../src/server/erp/seed/defaults';
 import { updateSettings } from '../src/server/erp/settings';
 import {
   ROLE,
@@ -361,6 +362,31 @@ describe('Pricing', () => {
       const { body } = await calculate(admin, await voiceOverItem({ quantity: 0, service_id: 'nope' })).expect(422);
       expect(body.errors['items.0.quantity']).toBeDefined();
       expect(body.errors['items.0.service_id']).toBeDefined();
+    });
+  });
+
+  describe('Social Media on an existing catalog', () => {
+    const serviceSlugs = async () =>
+      (await db.select({ slug: services.slug }).from(services).orderBy(services.sortOrder, services.name)).map((s) => s.slug);
+
+    it('is added after Social Media Marketing on deploy, only once', async () => {
+      await db.delete(services).where(eq(services.slug, SERVICE_SOCIAL_MEDIA));
+      await ensureErpDefaults();
+      await ensureErpDefaults();
+
+      const slugs = await serviceSlugs();
+      expect(slugs.filter((slug) => slug === SERVICE_SOCIAL_MEDIA)).toHaveLength(1);
+      expect(slugs.indexOf(SERVICE_SOCIAL_MEDIA)).toBe(slugs.indexOf(SERVICE_SOCIAL_MEDIA_MARKETING) + 1);
+      expect(slugs.at(-1)).toBe(SERVICE_WEBSITE);
+    });
+
+    it('adopts a service already named Social Media', async () => {
+      await db.update(services).set({ slug: 'legacy-social-media' }).where(eq(services.slug, SERVICE_SOCIAL_MEDIA));
+      await ensureErpDefaults();
+
+      const slugs = await serviceSlugs();
+      expect(slugs).toContain(SERVICE_SOCIAL_MEDIA);
+      expect(slugs).not.toContain('legacy-social-media');
     });
   });
 });

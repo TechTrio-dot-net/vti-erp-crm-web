@@ -4,6 +4,7 @@ import { companySettings, roles, type SettingType } from '../../db/schema';
 import { SYSTEM_ROLES } from '../../lib/erpPermissions';
 import { invalidateRoleCache } from '../context';
 import { flushSettings } from '../settings';
+import { ensureAddedServices } from './catalog';
 
 export const ADDRESS = '306, Venus Benecia Building, Pakwan Cross Road, S.G.Highway, Ahmedabad, Gujarat';
 
@@ -62,6 +63,8 @@ export async function ensureErpDefaults(): Promise<void> {
       target: companySettings.key,
       set: { group: sql`excluded."group"`, type: sql`excluded."type"`, label: sql`excluded."label"`, sortOrder: sql`excluded."sort_order"` },
     });
+
+  await ensureAddedServices();
 
   invalidateRoleCache();
   flushSettings();
