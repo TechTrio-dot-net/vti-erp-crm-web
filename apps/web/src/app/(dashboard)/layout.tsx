@@ -55,6 +55,8 @@ const NAV: NavGroup[] = [
     { href: "/crm/reorders",            label: "Re-order Calls",            roles: [...CRM_ADMIN_ROLES, "SALES"] },
     { href: "/crm/calls",               label: "Call Log",                  roles: CRM_ROLES },
     { href: "/crm/leaderboard",         label: "Leader Dashboard",          roles: CRM_ROLES },
+    // Admins see the company, BDMs their own figures (Super Admin / Management hold both implicitly)
+    { href: "/business-report",     label: "Daily Business Report", icon: BarChart3,   permission: ["business_report.view_all", "business_report.view_own"] },
     { href: "/crm/followups-datewise",  label: "Followup Date Wise Report", roles: CRM_ROLES },
     { href: "/crm/followups",           label: "Followup Report",           roles: CRM_ROLES },
     { href: "/crm/followup-pivot",      label: "Followup Pivot Report",     roles: CRM_ROLES },

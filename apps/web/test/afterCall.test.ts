@@ -222,7 +222,7 @@ describe('Live updates', () => {
     await api().get('/api/cron/tick').expect(401);
     await api().get('/api/cron/tick').set('Authorization', 'Bearer wrong').expect(401);
     const { body } = await api().get('/api/cron/tick').set('Authorization', 'Bearer test-cron-secret').expect(200);
-    expect(body.results.map((r: { key: string }) => r.key)).toEqual(['google-sheets', 'meta-forms', 'exotel-calls', 'call-transcripts', 'deadline-reminders']);
+    expect(body.results.map((r: { key: string }) => r.key)).toEqual(['google-sheets', 'meta-forms', 'exotel-calls', 'call-transcripts', 'deadline-reminders', 'business-report-snapshot']);
     // Nothing is due again straight away
     const again = await api().get('/api/cron/tick').set('Authorization', 'Bearer test-cron-secret').expect(200);
     expect(again.body.results.every((r: { ran: boolean }) => !r.ran)).toBe(true);

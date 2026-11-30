@@ -22,6 +22,7 @@ import { Label } from "@/components/ui/label";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Skeleton } from "@/components/ui/skeleton";
 import { selectCls, textareaCls, useBdms, useServices } from "./ui";
+import { LeadQualityControl } from "./LeadQualityControl";
 
 type LeadDetail = CrmLead & {
   followups: Array<{ id: string; outcome: string; source?: "web" | "phone"; note: string | null; nextFollowupAt: string | null; createdAt: string; userName: string | null;
@@ -247,6 +248,7 @@ function LeadDrawerBody({ leadId, onClose, backTo }: { leadId: string; onClose: 
             ))}
           </div>
         )}
+        <LeadQualityControl leadId={leadId} />
       </div>
 
       <div className="grid md:grid-cols-5">

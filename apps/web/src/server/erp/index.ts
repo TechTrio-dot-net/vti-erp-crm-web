@@ -3,8 +3,10 @@ import { erpAuth } from './context';
 import { erpErrorHandler } from './errors';
 import accountRoutes from './routes/account';
 import adminRoutes from './routes/admin';
+import businessReportRoutes from './routes/businessReport';
 import catalogRoutes from './routes/catalog';
 import dashboardRoutes from './routes/dashboard';
+import leadQualityRoutes from './routes/leadQuality';
 import lookupRoutes from './routes/lookups';
 import paymentRoutes from './routes/payments';
 import quotationRoutes from './routes/quotations';
@@ -25,6 +27,8 @@ export function erpRouter(): Router {
   router.use(paymentRoutes);
   router.use(catalogRoutes);
   router.use(adminRoutes);
+  router.use('/business-report', businessReportRoutes);
+  router.use('/leads', leadQualityRoutes);
 
   router.use((_req, res) => {
     res.status(404).json({ message: 'Not found.' });

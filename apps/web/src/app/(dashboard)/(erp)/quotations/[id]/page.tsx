@@ -19,6 +19,8 @@ import { useToast } from "@/components/erp/ui/Toast";
 import { CRM_ROLES } from "@/lib/crm";
 import { useAuthStore } from "@/store/auth";
 import { useCrmUi } from "@/store/crm";
+import { LeadQualityControl } from "@/components/crm/LeadQualityControl";
+import { qualityMeta } from "@/lib/erp/businessReport";
 
 const STATUS_ACTIONS: Record<QuotationStatus, { label: string; variant: "primary" | "secondary" | "danger" }> = {
   sent: { label: "Mark as sent", variant: "primary" },
@@ -156,6 +158,23 @@ export default function QuotationPage() {
           <Alert tone="info">
             <span className="font-medium">Internal notes:</span> <span className="whitespace-pre-line">{q.notes}</span>
           </Alert>
+        </div>
+      )}
+
+      {q.lead && (
+        <div className="no-print mx-auto mb-4 flex max-w-[210mm] flex-wrap items-center gap-x-4 gap-y-2 rounded-lg border border-neutral-200 bg-paper px-4 py-2">
+          <span className="text-sm text-neutral-600">
+            Lead: <span className="font-medium text-ink">{q.lead.company_name}</span>
+            {q.lead.source && <span className="text-neutral-500"> · {q.lead.source}</span>}
+          </span>
+          <div className="min-w-0 flex-1">
+            <LeadQualityControl leadId={q.lead.id} compact />
+          </div>
+          {q.status === "accepted" && (
+            <span className="text-xs text-neutral-500">
+              At acceptance: <span className={qualityMeta(q.lead_quality_at_close).text}>{qualityMeta(q.lead_quality_at_close).label}</span>
+            </span>
+          )}
         </div>
       )}
 

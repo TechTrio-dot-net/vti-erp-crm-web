@@ -232,6 +232,8 @@ export type CrmLead = {
   businessType: "B2B" | "B2C" | null;
   /** Detailed status from the old CRM (Hot, Cold, Follow Up, …) */
   statusLabel: string | null;
+  /** Hot / Medium / Cold, null = not classified yet (Daily Business Report) */
+  leadQuality?: "hot" | "medium" | "cold" | null;
   /** The latest follow-up's remark */
   lastRemark: string | null;
   sampleSharedAt: string | null;

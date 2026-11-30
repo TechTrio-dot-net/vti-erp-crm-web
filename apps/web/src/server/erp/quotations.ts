@@ -5,6 +5,7 @@ import {
   artistServices,
   artists,
   employees,
+  leads,
   quotationItems,
   quotationSequences,
   quotations,
@@ -134,6 +135,7 @@ export function serializeQuotation(
     items?: ItemRow[];
     itemsCount?: number;
     creator?: { id: string; name: string } | null;
+    lead?: { id: string; company_name: string; stage: string; source: string | null; lead_quality: string | null } | null;
     can: { update: boolean; delete: boolean };
   }
 ) {
@@ -172,6 +174,12 @@ export function serializeQuotation(
     ...(options.creator !== undefined ? { created_by: options.creator } : {}),
     created_at: q.createdAt.toISOString(),
     updated_at: q.updatedAt.toISOString(),
+    sent_at: q.sentAt?.toISOString() ?? null,
+    accepted_at: q.acceptedAt?.toISOString() ?? null,
+    rejected_at: q.rejectedAt?.toISOString() ?? null,
+    cancelled_at: q.cancelledAt?.toISOString() ?? null,
+    lead_quality_at_close: q.leadQualityAtClose ?? null,
+    ...(options.lead !== undefined ? { lead: options.lead } : {}),
     can: options.can,
     // Only offered to someone who may update the quotation
     next_statuses: options.can.update ? nextStatuses(q) : [],
@@ -180,13 +188,20 @@ export function serializeQuotation(
 
 export const abilities = (user: ErpUser, q: QuotationRow) => ({ update: policy.update(user, q), delete: policy.delete(user, q) });
 
-/** The quotation with its lines and creator, as the detail endpoints return it */
+/** The quotation with its lines, creator and linked lead, as the detail endpoints return it */
 export async function withRelations(q: QuotationRow, user: ErpUser) {
-  const [items, creator] = await Promise.all([
+  const [items, creator, lead] = await Promise.all([
     db.select().from(quotationItems).where(eq(quotationItems.quotationId, q.id)).orderBy(asc(quotationItems.sortOrder), asc(quotationItems.id)),
     q.createdBy ? db.select({ id: users.id, name: users.name }).from(users).where(eq(users.id, q.createdBy)).limit(1) : Promise.resolve([]),
+    q.leadId
+      ? db
+          .select({ id: leads.id, company_name: leads.companyName, stage: leads.stage, source: leads.source, lead_quality: leads.leadQuality })
+          .from(leads)
+          .where(eq(leads.id, q.leadId))
+          .limit(1)
+      : Promise.resolve([]),
   ]);
-  return serializeQuotation(q, { items, creator: creator[0] ?? null, can: abilities(user, q) });
+  return serializeQuotation(q, { items, creator: creator[0] ?? null, lead: lead[0] ?? null, can: abilities(user, q) });
 }
 
 /** quotation id → number of lines */
@@ -364,9 +379,25 @@ export async function changeStatus(req: Request, q: QuotationRow, status: Quotat
   if (!TRANSITIONS[q.status]?.includes(status)) {
     throw ValidationError.of({ status: `A ${q.status} quotation cannot be marked as ${status}.` });
   }
+  const now = new Date();
+  const stamp: Partial<typeof quotations.$inferInsert> = {};
+  if (status === 'sent') stamp.sentAt = now;
+  if (status === 'rejected') stamp.rejectedAt = now;
+  if (status === 'cancelled') stamp.cancelledAt = now;
+  if (status === 'accepted') {
+    // The deal is credited now, to the lead's BDM at this moment (else the quotation's creator), and keeps
+    // that credit and the lead's Hot/Medium/Cold even if the lead is reassigned or reclassified later
+    const [lead] = q.leadId
+      ? await db.select({ assignedTo: leads.assignedTo, quality: leads.leadQuality }).from(leads).where(eq(leads.id, q.leadId)).limit(1)
+      : [];
+    stamp.acceptedAt = now;
+    stamp.dealOwnerId = lead?.assignedTo ?? q.createdBy;
+    stamp.leadQualityAtClose = lead?.quality ?? null;
+    if (!q.sentAt) stamp.sentAt = now;
+  }
   const [updated] = await db
     .update(quotations)
-    .set({ status, updatedBy: user.id, updatedAt: new Date() })
+    .set({ status, ...stamp, updatedBy: user.id, updatedAt: now })
     .where(eq(quotations.id, q.id))
     .returning();
   await logActivity(req, 'status_changed', `Quotation ${q.quotationNumber} marked ${status}`, { id: q.id, type: 'Quotation' }, { from: q.status, to: status });

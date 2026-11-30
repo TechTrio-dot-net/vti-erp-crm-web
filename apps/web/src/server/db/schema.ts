@@ -55,6 +55,8 @@ export type AssignmentReason = 'auto' | 'manual' | 'transfer' | 'leave' | 'campa
 export type ReminderKind = 'reorder' | 'winback';
 export type ReminderAction = 'called' | 'skipped';
 export type LeadSourceType = 'google_sheet' | 'meta';
+export const LEAD_QUALITIES = ['hot', 'medium', 'cold'] as const;
+export type LeadQuality = (typeof LEAD_QUALITIES)[number];
 export type LeadImportStatus = 'imported' | 'duplicate' | 'error' | 'ignored';
 
 export interface LeadSourceConfig {
@@ -412,9 +414,20 @@ export const leads = pgTable(
     businessType: text().$type<BusinessType>(),
     /** When a sample was first shared with this lead */
     sampleSharedAt: ts(),
+    /**
+     * Hot / Medium / Cold: how likely the lead is to buy, set by its BDM or an admin. Separate from the
+     * lifecycle stage. Null = not classified yet (existing leads are never auto-classified).
+     * Every change is recorded in lead_quality_history.
+     */
+    leadQuality: text().$type<LeadQuality>(),
+    leadQualityUpdatedAt: ts(),
+    leadQualityUpdatedBy: uuid().references((): AnyPgColumn => users.id, { onDelete: 'set null' }),
+    /** The quality the lead had when it was won (set by a database trigger when the stage becomes WON) */
+    leadQualityAtConversion: text().$type<LeadQuality>(),
     ...timestamps,
   },
   (t) => [
+    index().on(t.leadQuality),
     index().on(t.stage, t.updatedAt),
     index().on(t.assignedTo),
     index().on(t.assignedTo, t.assignedAt),
@@ -1112,6 +1125,19 @@ export const quotations = pgTable(
     amountPaid: numeric({ precision: 14, scale: 2 }).notNull().default('0'),
     paymentCompletedAt: ts(),
     paymentCompletedBy: uuid().references(() => users.id, { onDelete: 'set null' }),
+    // When the quotation last reached each status (set by changeStatus; older rows backfilled from the
+    // activity log). The Daily Business Report counts activity by these, never by updated_at.
+    sentAt: ts(),
+    acceptedAt: ts(),
+    rejectedAt: ts(),
+    cancelledAt: ts(),
+    /**
+     * Who the deal is credited to, fixed when the quotation is accepted: the linked lead's BDM at that
+     * moment, otherwise the quotation's creator. Later lead reassignments never move the credit.
+     */
+    dealOwnerId: uuid().references(() => users.id, { onDelete: 'set null' }),
+    /** The linked lead's Hot/Medium/Cold when the quotation was accepted */
+    leadQualityAtClose: text().$type<LeadQuality>(),
     deletedAt: ts(),
     ...timestamps,
   },
@@ -1121,6 +1147,10 @@ export const quotations = pgTable(
     index().on(t.createdBy),
     index().on(t.externalReference),
     index().on(t.leadId),
+    index().on(t.acceptedAt),
+    index().on(t.sentAt),
+    index().on(t.rejectedAt),
+    index().on(t.dealOwnerId),
   ]
 );
 
@@ -1241,6 +1271,63 @@ export const appSignals = pgTable('app_signals', {
   version: bigint({ mode: 'number' }).notNull().default(0),
   updatedAt: ts().notNull().defaultNow(),
 });
+
+/** Every Hot/Medium/Cold change of a lead: who, when, old → new and why */
+export const leadQualityHistory = pgTable(
+  'lead_quality_history',
+  {
+    id: id(),
+    leadId: uuid().notNull().references(() => leads.id, { onDelete: 'cascade' }),
+    /** Null when the lead was not classified before */
+    oldQuality: text().$type<LeadQuality>(),
+    newQuality: text().$type<LeadQuality>(),
+    changedBy: uuid().references(() => users.id, { onDelete: 'set null' }),
+    remarks: text(),
+    createdAt: ts().notNull().defaultNow(),
+  },
+  (t) => [index().on(t.leadId, t.createdAt), index().on(t.createdAt)]
+);
+
+export type BusinessReportTrigger = 'scheduled' | 'manual';
+
+/**
+ * Finalized end-of-day Daily Business Reports (company-wide, unfiltered). One version per generation:
+ * the scheduler writes version 1 once per day; a manual regenerate adds the next version.
+ */
+export const businessReportSnapshots = pgTable(
+  'business_report_snapshots',
+  {
+    id: id(),
+    reportDate: date({ mode: 'string' }).notNull(),
+    version: integer().notNull(),
+    trigger: text().$type<BusinessReportTrigger>().notNull(),
+    data: jsonb().$type<Record<string, unknown>>().notNull(),
+    generatedBy: uuid().references(() => users.id, { onDelete: 'set null' }),
+    generatedAt: ts().notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex().on(t.reportDate, t.version),
+    // The scheduler may only ever finalize a day once, however many instances notice it is due
+    uniqueIndex('business_report_snapshots_scheduled_unique').on(t.reportDate).where(sql`${t.trigger} = 'scheduled'`),
+  ]
+);
+
+/** One row per snapshot generation attempt (scheduled or manual), successful or not */
+export const businessReportRuns = pgTable(
+  'business_report_runs',
+  {
+    id: id(),
+    reportDate: date({ mode: 'string' }).notNull(),
+    trigger: text().$type<BusinessReportTrigger>().notNull(),
+    status: text().$type<'success' | 'failed' | 'skipped'>().notNull(),
+    message: text(),
+    snapshotId: uuid().references(() => businessReportSnapshots.id, { onDelete: 'set null' }),
+    userId: uuid().references(() => users.id, { onDelete: 'set null' }),
+    durationMs: integer(),
+    createdAt: ts().notNull().defaultNow(),
+  },
+  (t) => [index().on(t.createdAt), index().on(t.reportDate)]
+);
 
 /** Background jobs (lead sync, Exotel polling, reminders): when each last ran, so every instance agrees */
 export const jobRuns = pgTable('job_runs', {

@@ -184,6 +184,14 @@ export interface Quotation {
   external_reference: string | null;
   /** The CRM lead this quotation was written for */
   lead_id: Id | null;
+  /** The linked CRM lead as it is now (detail endpoint only) */
+  lead?: { id: Id; company_name: string; stage: string; source: string | null; lead_quality: "hot" | "medium" | "cold" | null } | null;
+  /** The lead's Hot/Medium/Cold when the quotation was accepted */
+  lead_quality_at_close?: "hot" | "medium" | "cold" | null;
+  sent_at?: string | null;
+  accepted_at?: string | null;
+  rejected_at?: string | null;
+  cancelled_at?: string | null;
   currency: string;
   subtotal: string;
   include_gst: boolean;

@@ -43,6 +43,12 @@ export const SETTINGS: [string, string, SettingType, string, unknown][] = [
 
   ['tax', 'tax.gst_enabled', 'boolean', 'Apply GST', true],
   ['tax', 'tax.gst_rate', 'number', 'GST rate (%)', 18],
+
+  // Daily Business Report scheduling. Not in Admin → Settings: only a Super Admin changes these, from the report.
+  ['business_report', 'business_report.snapshot_enabled', 'boolean', 'Finalize the Daily Business Report every day', true],
+  ['business_report', 'business_report.snapshot_time', 'string', 'Time the day is finalized (HH:MM, business timezone)', '23:59'],
+  ['business_report', 'business_report.email_enabled', 'boolean', 'Email the finalized report', false],
+  ['business_report', 'business_report.email_recipients', 'list', 'Email the finalized report to', []],
 ];
 
 /**

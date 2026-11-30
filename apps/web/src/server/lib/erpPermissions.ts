@@ -51,6 +51,11 @@ export const PERMISSIONS: Record<string, [string, string]> = {
   'settings.quotation': ['Manage quotation and tax settings', 'administration'],
 
   'reports.view': ['View reports', 'reports'],
+  // Daily Business Report: company-wide, or only the user's own deals, quotations, leads and follow-ups.
+  // Scheduling the end-of-day snapshot is Super Admin only and has no slug.
+  'business_report.view_all': ['View the company-wide Daily Business Report', 'reports'],
+  'business_report.view_own': ['View their own Daily Business Report', 'reports'],
+  'leads.quality.update': ['Set lead quality (Hot / Medium / Cold)', 'sales crm'],
   'activity_logs.view': ['View system activity', 'reports'],
 };
 
@@ -73,7 +78,7 @@ export const SYSTEM_ROLES: [string, string, string, string[]][] = [
     'Projects, team quotations and reports',
     [...EMPLOYEE, 'quotations.view_all', 'quotations.update', 'artists.assign', 'employees.view', 'reports.view'],
   ],
-  ['SALES', 'Sales (BDM)', 'Sales CRM and their own quotations', EMPLOYEE],
+  ['SALES', 'Sales (BDM)', 'Sales CRM and their own quotations', [...EMPLOYEE, 'business_report.view_own', 'leads.quality.update']],
   [
     'HR',
     'HR',

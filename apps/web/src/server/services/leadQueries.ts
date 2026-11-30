@@ -45,6 +45,8 @@ export const leadColumns = {
   lostReason: leads.lostReason,
   businessType: leads.businessType,
   statusLabel: leads.statusLabel,
+  /** Hot / Medium / Cold, null = not classified (see erp/routes/leadQuality.ts) */
+  leadQuality: leads.leadQuality,
   /** The latest follow-up's remark, for lead lists */
   lastRemark: sql<string | null>`(select f.note from lead_followups f where f.lead_id = "leads"."id" and f.note is not null order by f.created_at desc limit 1)`,
   sampleSharedAt: leads.sampleSharedAt,

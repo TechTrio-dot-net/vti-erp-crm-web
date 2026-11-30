@@ -1,5 +1,7 @@
 "use client";
 
+import { useMemo, useState } from "react";
+import { QUALITY_META, qualityMeta } from "@/lib/erp/businessReport";
 import { fmtDateTime, inr, isBdm, stageBadgeWonLost, stageMeta, stageRowWonLost, timeAgo, type CrmLead } from "@/lib/crm";
 import { useAuthStore } from "@/store/auth";
 import { useCrmUi } from "@/store/crm";
@@ -16,6 +18,14 @@ export function LeadTable({ rows, title, csvName, footer, extraColumns }: {
 }) {
   const role = useAuthStore((s) => s.user?.role);
   const openLead = useCrmUi((s) => s.openLead);
+  // Hot/Medium/Cold narrowing and ordering of the rows already loaded (the Daily Business Report filters all leads)
+  const [quality, setQuality] = useState("");
+  const [byQuality, setByQuality] = useState(false);
+  const shown = useMemo(() => {
+    const rank = (q: string | null | undefined) => ({ hot: 0, medium: 1, cold: 2 })[q ?? ""] ?? 3;
+    const list = quality ? rows.filter((l) => (l.leadQuality ?? "unclassified") === quality) : rows;
+    return byQuality ? [...list].sort((a, b) => rank(a.leadQuality) - rank(b.leadQuality)) : list;
+  }, [rows, quality, byQuality]);
   const columns: Column<CrmLead & Record<string, unknown>>[] = [
     {
       key: "name", label: "Lead",
@@ -45,6 +55,11 @@ export function LeadTable({ rows, title, csvName, footer, extraColumns }: {
       csv: (l) => [stageMeta(l.stage).label, l.statusLabel].filter(Boolean).join(" / "),
     },
     {
+      key: "leadQuality", label: "Quality",
+      render: (l) => <span className={`badge ${qualityMeta(l.leadQuality).crmBadge}`}>{qualityMeta(l.leadQuality).label}</span>,
+      csv: (l) => qualityMeta(l.leadQuality).label,
+    },
+    {
       key: "lastRemark", label: "Last remark", className: "max-w-xs",
       render: (l) => (l.lastRemark ? <span className="line-clamp-2 text-sm" title={l.lastRemark}>{l.lastRemark}</span> : <span className="text-muted-foreground">—</span>),
       csv: (l) => l.lastRemark ?? "",
@@ -61,7 +76,7 @@ export function LeadTable({ rows, title, csvName, footer, extraColumns }: {
   return (
     <DataTable
       title={title}
-      rows={rows as Array<CrmLead & Record<string, unknown>>}
+      rows={shown as Array<CrmLead & Record<string, unknown>>}
       columns={columns}
       csvName={csvName}
       empty="No leads match"
@@ -69,6 +84,17 @@ export function LeadTable({ rows, title, csvName, footer, extraColumns }: {
       legend="wonLost"
       onRowClick={(l) => openLead(l.id)}
       footer={footer}
+      actions={
+        <div className="flex items-center gap-2 text-xs">
+          <select value={quality} onChange={(e) => setQuality(e.target.value)} className="h-8 rounded-md border border-border bg-background px-2" aria-label="Filter loaded leads by quality">
+            <option value="">All qualities</option>
+            {Object.entries(QUALITY_META).map(([value, meta]) => <option key={value} value={value}>{meta.label}</option>)}
+          </select>
+          <label className="flex items-center gap-1 text-muted-foreground whitespace-nowrap">
+            <input type="checkbox" checked={byQuality} onChange={(e) => setByQuality(e.target.checked)} />Hot first
+          </label>
+        </div>
+      }
     />
   );
 }
