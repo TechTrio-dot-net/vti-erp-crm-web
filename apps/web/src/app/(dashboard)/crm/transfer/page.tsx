@@ -23,7 +23,7 @@ function LeadTransfer() {
   const queryClient = useQueryClient();
   const { data: bdms } = useBdms();
   const [transfer, setTransfer] = useState({ fromUserId: "", toUserId: "rotation", onlyPending: false, note: "" });
-  const [leave, setLeave] = useState({ userId: "", fromDate: today(), toDate: today(), reason: "", transferTo: "rotation", onlyPending: false });
+  const [leave, setLeave] = useState({ userId: "", fromDate: today(), toDate: today(), reason: "", transferTo: "rotation", onlyPending: true });
   const [logRange, setLogRange] = useState(lastDays(7));
   const [logReason, setLogReason] = useState("");
 
@@ -40,7 +40,7 @@ function LeadTransfer() {
   });
   const leaveMutation = useMutation({
     mutationFn: () => api<{ transferredCount: number }>("/crm/leaves", { method: "POST", body: JSON.stringify({ ...leave, transferTo: leave.transferTo || undefined }) }),
-    onSuccess: (r) => { toast.success("Leave saved", { description: `${r.transferredCount} open lead(s) handed over` }); setLeave((l) => ({ ...l, userId: "", reason: "" })); refresh(); },
+    onSuccess: (r) => { toast.success("Leave saved", { description: `${r.transferredCount} lead(s) handed over` }); setLeave((l) => ({ ...l, userId: "", reason: "", onlyPending: true })); refresh(); },
   });
   const deleteLeave = useMutation({
     mutationFn: (id: string) => api(`/crm/leaves/${id}`, { method: "DELETE" }),
@@ -79,8 +79,11 @@ function LeadTransfer() {
             {leave.transferTo && (
               <label className="col-span-2 flex items-center gap-2 text-sm">
                 <input type="checkbox" checked={leave.onlyPending} onChange={(e) => setLeave((l) => ({ ...l, onlyPending: e.target.checked }))} />
-                Only leads not contacted yet {leaveBdm && `(${leaveBdm.pendingLeads})`}
+                Only fresh leads (not contacted yet) {leaveBdm && `— ${leaveBdm.pendingLeads} of ${leaveBdm.openLeads}`}
               </label>
+            )}
+            {leave.transferTo && !leave.onlyPending && (
+              <p className="col-span-2 text-xs text-amber-700">All {leaveBdm ? leaveBdm.openLeads : ""} open leads will move, including ones they are already following up.</p>
             )}
             <div className="col-span-2 space-y-1.5"><Label>Reason</Label><textarea rows={2} value={leave.reason} onChange={(e) => setLeave((l) => ({ ...l, reason: e.target.value }))} className={textareaCls} /></div>
           </div>

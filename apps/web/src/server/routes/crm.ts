@@ -586,7 +586,9 @@ router.post('/leaves', roleOrPermission(CRM_ADMIN_ROLES, 'crm.transfer'), async 
       const result = await transferLeads({
         fromUserId: userId,
         toUserId: transferTo,
-        onlyPending: !!req.body?.onlyPending,
+        // Leave hands over only fresh (never contacted) leads unless the admin explicitly asks for all open leads;
+        // leads the BDM is already working stay with them for when they return.
+        onlyPending: req.body?.onlyPending !== false,
         reason: 'leave',
         byUserId: req.user!.id,
         note: `Leave ${fromDate} to ${toDate}`,
