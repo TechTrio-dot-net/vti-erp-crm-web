@@ -25,6 +25,7 @@ import {
   isCrmAdmin,
   isDateString,
   localDate,
+  formatPhone,
   normalizePhone,
   resolveLeadContacts,
   resolveLeadPhone,
@@ -280,7 +281,10 @@ router.patch('/leads/:id', async (req: AuthRequest, res) => {
       updates.companyName = req.body.name.trim();
       updates.contactName = req.body.name.trim();
     }
-    if (updates.phone !== undefined) updates.phoneNormalized = normalizePhone(updates.phone);
+    if (updates.phone !== undefined) {
+      updates.phone = formatPhone(updates.phone);
+      updates.phoneNormalized = normalizePhone(updates.phone);
+    }
     if (updates.stage && !STAGES.includes(updates.stage as LeadStage)) throw new HttpError(400, 'Invalid stage');
     if (updates.stage && updates.stage !== lead.stage) {
       updates.closedAt = CLOSED_STAGES.includes(updates.stage as (typeof CLOSED_STAGES)[number]) ? new Date() : null;
@@ -315,8 +319,7 @@ router.post('/leads/:id/whatsapp', async (req: AuthRequest, res) => {
     const phone = resolveLeadPhone(lead.phone, lead.notes);
     if (!phone) throw new HttpError(400, 'This lead has no mobile number');
     const message = typeof req.body?.message === 'string' ? req.body.message.trim() : '';
-    const digits = phone.replace(/\D/g, '');
-    const waNumber = digits.length === 10 ? `91${digits}` : digits.replace(/^0+/, '');
+    const waNumber = phone.replace(/\D/g, '');
     await db.insert(whatsappLogs).values({ leadId: lead.id, userId: req.user!.id, phone: waNumber, message: message || null });
     res.status(201).json({ url: `https://wa.me/${waNumber}${message ? `?text=${encodeURIComponent(message)}` : ''}` });
   } catch (err) {

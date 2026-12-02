@@ -1,7 +1,7 @@
 import { and, desc, eq, notInArray, sql } from 'drizzle-orm';
 import { db } from '../db/index';
 import { leads, type AssignmentReason } from '../db/schema';
-import { BDM_ROLE, CLOSED_STAGES, normalizePhone } from '../lib/crm';
+import { BDM_ROLE, CLOSED_STAGES, formatPhone, normalizePhone } from '../lib/crm';
 import { HttpError } from '../lib/http';
 import { background } from '../lib/background';
 import { assignLead, notifyAssignees, pickBdm } from './leadAssignment';
@@ -77,7 +77,7 @@ export async function intakeLead(input: IntakeInput): Promise<IntakeResult> {
       .values({
         companyName: name,
         contactName: name,
-        phone: input.phone?.toString().trim() || null,
+        phone: formatPhone(input.phone),
         phoneNormalized,
         email: input.email?.trim().toLowerCase() || null,
         city: input.city?.trim() || null,

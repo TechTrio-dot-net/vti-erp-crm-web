@@ -73,6 +73,25 @@ export function normalizePhone(phone: unknown): string | null {
   return digits.length >= 6 ? digits.slice(-10) : null;
 }
 
+/**
+ * International format for storing and showing a number: 919864176066, 09864176066 and 98641 76066 all
+ * become +919864176066. Numbers that already carry a + (or a 00 prefix) keep their own country code;
+ * anything we can't recognise is returned trimmed, unchanged.
+ */
+export function formatPhone(phone: unknown): string | null {
+  if (typeof phone !== 'string' && typeof phone !== 'number') return null;
+  const text = String(phone).trim();
+  if (!text) return null;
+  let digits = text.replace(/\D/g, '');
+  if (!digits) return text;
+  if (text.startsWith('+')) return `+${digits}`;
+  if (digits.startsWith('00') && digits.length > 11) return `+${digits.slice(2)}`;
+  if (digits.length === 11 && digits.startsWith('0')) digits = digits.slice(1);
+  if (digits.length === 10) return `+91${digits}`;
+  if (digits.length === 12 && digits.startsWith('91')) return `+${digits}`;
+  return text;
+}
+
 export function isPhoneNumber(value: unknown): value is string {
   if (typeof value !== 'string') return false;
   const text = value.trim();
@@ -94,8 +113,8 @@ export function phoneFromNotes(notes: string | null | undefined): string | null 
 }
 
 export function resolveLeadPhone(phone: string | null | undefined, notes?: string | null): string | null {
-  if (isPhoneNumber(phone)) return phone.trim();
-  return phoneFromNotes(notes);
+  if (isPhoneNumber(phone)) return formatPhone(phone);
+  return formatPhone(phoneFromNotes(notes));
 }
 
 export function resolveLeadContacts<T extends { phone: string | null; email: string | null; notes?: string | null }>(lead: T): T {

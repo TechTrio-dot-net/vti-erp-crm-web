@@ -4,6 +4,7 @@ import { db } from '../db/index';
 import { clients, leads } from '../db/schema';
 import { authMiddleware, requirePermission, AuthRequest } from '../lib/auth';
 import { pickColumns, sendError, uuidParam } from '../lib/http';
+import { formatPhone } from '../lib/crm';
 import { toApi } from '../lib/serialize';
 
 const router = Router();
@@ -57,7 +58,7 @@ export async function syncWonLeadClients(): Promise<void> {
             companyName: name,
             contactName: lead.contactName?.trim() || name,
             contactEmail: email,
-            phone: lead.phone?.trim() || null,
+            phone: formatPhone(lead.phone),
             address: lead.city?.trim() || null,
             portalLogin: await uniquePortalLogin(email?.split('@')[0] || digits || name),
           })
