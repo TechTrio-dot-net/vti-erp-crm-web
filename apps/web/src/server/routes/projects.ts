@@ -1,13 +1,14 @@
 import { Router } from 'express';
 import { and, asc, desc, eq, inArray, sql, type SQL } from 'drizzle-orm';
 import { db } from '../db/index';
-import { activities, clients, projects, projectTeamMembers, tasks, type ProjectWorkflowStep, type WorkflowStatus } from '../db/schema';
+import { activities, clients, leads, projects, projectTeamMembers, quotationItems, quotations, services, tasks, type ProjectWorkflowStep, type WorkflowStatus } from '../db/schema';
 import { authMiddleware, requirePermission, AuthRequest } from '../lib/auth';
 import { HttpError, isUuid, pickColumns, sendError, uuidParam } from '../lib/http';
 import { inMemberProjects, isProjectMember, pick } from '../lib/scopes';
 import { toApi } from '../lib/serialize';
 import { emitKanbanUpdated } from '../lib/realtime';
-import { createStepTasks, setStepTasks, syncProjectFromTasks } from '../lib/projectSync';
+import { createStepTasks, retitleStepTasks, setStepTasks, syncProjectFromTasks } from '../lib/projectSync';
+import { MAX_ITEMS, PROJECT_TYPES, STEP_LABELS, WORKFLOW_STEPS as STEP_CATALOG, isStepKey } from '../../lib/projectWorkflow';
 
 const router = Router();
 router.use(authMiddleware);
@@ -17,18 +18,33 @@ const MEMBER_SCOPED_ROLES = ['DEVELOPER', 'DESIGNER', 'TEAM_MEMBER', 'MARKETING'
 const EDITABLE_FIELDS = ['projectName', 'clientId', 'startDate', 'endDate', 'projectStatus', 'description'] as const;
 const projectRelations = { client: pick.clientName, members: pick.teamMembers, creator: pick.userName } as const;
 
-/** Production follow-ups a project can track; social media projects add Post and Ads */
-const WORKFLOW_STEPS: Record<string, string> = { shoot: 'Shoot', video_edit: 'Video Edit', post: 'Post', ads: 'Ads' };
+/** Production follow-ups a project can track (src/lib/projectWorkflow.ts) */
 const WORKFLOW_STATUSES: WorkflowStatus[] = ['PENDING', 'IN_PROGRESS', 'DONE'];
 
 function parseWorkflow(value: unknown): ProjectWorkflowStep[] {
   if (value === undefined || value === null) return [];
-  if (!Array.isArray(value) || !value.every((k) => typeof k === 'string' && k in WORKFLOW_STEPS)) {
-    throw new HttpError(400, 'Invalid follow-up steps');
-  }
-  return Object.keys(WORKFLOW_STEPS)
-    .filter((key) => value.includes(key))
-    .map((key) => ({ key, label: WORKFLOW_STEPS[key], status: 'PENDING', updatedAt: null, updatedBy: null }));
+  if (!Array.isArray(value) || !value.every(isStepKey)) throw new HttpError(400, 'Invalid follow-up steps');
+  return STEP_CATALOG.filter((s) => value.includes(s.key)).map((s) => ({
+    key: s.key, label: STEP_LABELS[s.key], status: 'PENDING', updatedAt: null, updatedBy: null,
+  }));
+}
+
+function parseItemCount(value: unknown, fallback = 1): number {
+  if (value === undefined || value === null || value === '') return fallback;
+  const n = Number(value);
+  if (!Number.isInteger(n) || n < 1 || n > MAX_ITEMS) throw new HttpError(400, `Number of items must be between 1 and ${MAX_ITEMS}`);
+  return n;
+}
+
+function parseProjectType(value: unknown): string | null {
+  if (value === undefined || value === null || value === '') return null;
+  if (!PROJECT_TYPES.some((t) => t.key === value)) throw new HttpError(400, 'Invalid project type');
+  return value as string;
+}
+
+function parseItemLabel(value: unknown, type: string | null): string {
+  const given = typeof value === 'string' ? value.trim().slice(0, 40) : '';
+  return given || PROJECT_TYPES.find((t) => t.key === type)?.unit || 'Video';
 }
 
 function parseTeamMembers(value: unknown): string[] | undefined {
@@ -69,6 +85,43 @@ router.get('/', requirePermission('projects', 'read'), async (req: AuthRequest, 
     });
   } catch (err) {
     sendError(res, err, 'Failed to fetch projects');
+  }
+});
+
+/**
+ * What the client bought, to pre-fill a new project: quotation lines for the client's leads, newest first,
+ * with the project type each service suggests and the quantity ordered.
+ */
+router.get('/suggestions', requirePermission('projects', 'create'), async (req, res) => {
+  try {
+    const clientId = typeof req.query.clientId === 'string' && isUuid(req.query.clientId) ? req.query.clientId : null;
+    if (!clientId) return res.status(400).json({ message: 'clientId is required' });
+    const rows = await db
+      .select({
+        quotationId: quotations.id,
+        quotationNumber: quotations.quotationNumber,
+        quotationStatus: quotations.status,
+        createdAt: quotations.createdAt,
+        serviceSlug: services.slug,
+        serviceName: services.name,
+        quantity: quotationItems.quantity,
+        description: quotationItems.description,
+      })
+      .from(quotationItems)
+      .innerJoin(quotations, eq(quotations.id, quotationItems.quotationId))
+      .innerJoin(leads, eq(leads.id, quotations.leadId))
+      .innerJoin(services, eq(services.id, quotationItems.serviceId))
+      .where(and(eq(leads.clientId, clientId), sql`${quotations.deletedAt} IS NULL`))
+      .orderBy(desc(quotations.createdAt), asc(quotationItems.sortOrder))
+      .limit(50);
+    res.json(
+      rows.map((r) => ({
+        ...r,
+        projectType: PROJECT_TYPES.find((t) => (t.services as readonly string[]).includes(r.serviceSlug))?.key ?? null,
+      }))
+    );
+  } catch (err) {
+    sendError(res, err, 'Failed to load what the client ordered');
   }
 });
 
@@ -231,14 +284,18 @@ router.put('/:id/workflow', requirePermission('projects', 'update'), async (req:
   try {
     const id = req.params.id as string;
     const wanted = parseWorkflow(req.body?.steps);
-    const [project] = await db.select({ workflow: projects.workflow }).from(projects).where(eq(projects.id, id)).limit(1);
+    const [project] = await db
+      .select({ workflow: projects.workflow, itemCount: projects.itemCount, itemLabel: projects.itemLabel, endDate: projects.endDate, itemDeadlines: projects.itemDeadlines })
+      .from(projects)
+      .where(eq(projects.id, id))
+      .limit(1);
     if (!project) return res.status(404).json({ message: 'Project not found' });
     const workflow = wanted.map((step) => project.workflow.find((s) => s.key === step.key) ?? step);
     const removed = project.workflow.filter((s) => !workflow.some((w) => w.key === s.key)).map((s) => s.key);
     await db.transaction(async (tx) => {
       await tx.update(projects).set({ workflow, updatedAt: new Date() }).where(eq(projects.id, id));
       if (removed.length) await tx.delete(tasks).where(and(eq(tasks.projectId, id), inArray(tasks.workflowStep, removed)));
-      await createStepTasks(tx, { id, createdBy: req.user!.id }, workflow);
+      await createStepTasks(tx, { id, createdBy: req.user!.id, endDate: project.endDate, itemDeadlines: project.itemDeadlines, itemCount: project.itemCount, itemLabel: project.itemLabel }, workflow);
     });
     await syncProjectFromTasks(id, req.user!.id);
     res.json(toApi((await findProject(id))!));
@@ -248,11 +305,53 @@ router.put('/:id/workflow', requirePermission('projects', 'update'), async (req:
   }
 });
 
+/**
+ * Changes how many items the project has. Adding items creates their step tasks; removing items is only
+ * allowed for items nobody has started (all their tasks still in Backlog or To Do).
+ */
+router.put('/:id/items', requirePermission('projects', 'update'), async (req: AuthRequest, res) => {
+  try {
+    const id = req.params.id as string;
+    const [project] = await db
+      .select({ workflow: projects.workflow, itemCount: projects.itemCount, itemLabel: projects.itemLabel, projectType: projects.projectType, endDate: projects.endDate, itemDeadlines: projects.itemDeadlines })
+      .from(projects)
+      .where(eq(projects.id, id))
+      .limit(1);
+    if (!project) return res.status(404).json({ message: 'Project not found' });
+    const itemCount = parseItemCount(req.body?.itemCount, project.itemCount);
+    const itemLabel = req.body?.itemLabel !== undefined ? parseItemLabel(req.body.itemLabel, project.projectType) : project.itemLabel;
+
+    await db.transaction(async (tx) => {
+      if (itemCount < project.itemCount) {
+        const [started] = await tx
+          .select({ n: sql<number>`count(*)::int` })
+          .from(tasks)
+          .where(and(eq(tasks.projectId, id), sql`coalesce(${tasks.itemNo}, 1) > ${itemCount}`, sql`${tasks.status} NOT IN ('BACKLOG', 'TO_DO')`));
+        if (started.n) throw new HttpError(400, `Items above ${itemCount} have work in progress or done. Move those tasks back first.`);
+        await tx.delete(tasks).where(and(eq(tasks.projectId, id), sql`${tasks.workflowStep} IS NOT NULL`, sql`coalesce(${tasks.itemNo}, 1) > ${itemCount}`));
+      }
+      // Removed items take their deadlines with them
+      const itemDeadlines = Object.fromEntries(Object.entries(project.itemDeadlines).filter(([n]) => Number(n) <= itemCount));
+      await tx.update(projects).set({ itemCount, itemLabel, itemDeadlines, updatedAt: new Date() }).where(eq(projects.id, id));
+      await createStepTasks(tx, { id, createdBy: req.user!.id, endDate: project.endDate, itemDeadlines, itemCount, itemLabel }, project.workflow);
+      await retitleStepTasks(tx, id, itemCount, itemLabel);
+    });
+    await syncProjectFromTasks(id, req.user!.id);
+    res.json(toApi((await findProject(id))!));
+    emitKanbanUpdated({ projectId: id });
+  } catch (err) {
+    sendError(res, err, 'Failed to update the number of items');
+  }
+});
+
 router.post('/', requirePermission('projects', 'create'), async (req, res) => {
   try {
     const values = pickColumns(projects, req.body, ['projectName', 'clientId', 'startDate', 'endDate', 'description']);
     const teamMembers = parseTeamMembers(req.body?.teamMembers ?? []) ?? [];
     const workflow = parseWorkflow(req.body?.workflow);
+    const projectType = parseProjectType(req.body?.projectType);
+    const itemCount = parseItemCount(req.body?.itemCount);
+    const itemLabel = parseItemLabel(req.body?.itemLabel, projectType);
     if (!values.projectName?.trim()) return res.status(400).json({ message: 'Project name is required' });
     if (!values.clientId) return res.status(400).json({ message: 'Client not found' });
 
@@ -273,16 +372,20 @@ router.post('/', requirePermission('projects', 'create'), async (req, res) => {
           clientName: client.contactName,
           clientEmail: client.contactEmail,
           workflow,
+          projectType,
+          itemCount,
+          itemLabel,
           createdBy: (req as AuthRequest).user!.id,
         })
         .returning({ id: projects.id });
       // Each follow-up step starts as a task in the Backlog
-      await createStepTasks(tx, { id: project.id, endDate: values.endDate ?? null, createdBy: (req as AuthRequest).user!.id }, workflow);
+      await createStepTasks(tx, { id: project.id, endDate: values.endDate ?? null, createdBy: (req as AuthRequest).user!.id, itemCount, itemLabel }, workflow);
       if (teamMembers.length) {
         await tx.insert(projectTeamMembers).values(teamMembers.map((userId) => ({ projectId: project.id, userId })));
       }
       return project.id;
     });
+    await syncProjectFromTasks(id, (req as AuthRequest).user!.id);
 
     res.status(201).json(toApi((await findProject(id))!));
     emitKanbanUpdated({ projectId: id });

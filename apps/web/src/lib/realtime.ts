@@ -10,7 +10,7 @@ type RealtimeResponse = { now: string; signals: Record<string, number>; notifica
 
 /** Query keys refreshed when a signal changes on the server */
 const SIGNAL_QUERIES: Record<string, string[][]> = {
-  kanban: [["projects"], ["tasks"]],
+  kanban: [["projects"], ["tasks"], ["project"], ["production"]],
   crm: [["crm"]],
 };
 

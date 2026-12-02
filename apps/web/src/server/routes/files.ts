@@ -9,10 +9,17 @@ import { authMiddleware, requireRole, AuthRequest } from '../lib/auth';
 import { optionalId, sendError, uuidParam } from '../lib/http';
 import { inClientProjects, pick } from '../lib/scopes';
 import { toApi } from '../lib/serialize';
+import { isProductionRole } from '../../lib/production';
 
 const router = Router();
 router.use(authMiddleware);
 router.param('id', uuidParam);
+
+// Production staff open files only through /api/production/files, which checks each file against their tasks
+router.use((req: AuthRequest, res, next) => {
+  if (isProductionRole(req.user?.role)) return res.status(403).json({ message: 'Forbidden' });
+  next();
+});
 
 const storage = multer.memoryStorage();
 const upload = multer({

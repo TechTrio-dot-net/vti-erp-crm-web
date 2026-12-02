@@ -11,7 +11,9 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { ArrowLeft, Calendar, Users, CheckSquare, Copy, Trash2, ListChecks, Settings2 } from "lucide-react";
 import { COORDINATION_ROLES } from "@/lib/crm";
-import { WorkflowStepPicker, WorkflowTracker, type WorkflowStep } from "@/components/projects/Workflow";
+import { ItemCountEditor, ItemProgressGrid, PROJECT_TYPES, WorkflowStepPicker, WorkflowTracker, type WorkflowStep } from "@/components/projects/Workflow";
+import { ProductionPanel, RawDataSection } from "@/components/production/ProductionPanel";
+import { BDM_ROLES, canMonitorProduction } from "@/lib/production";
 
 const PROJECT_STATUSES = [
   { value: "ACTIVE", label: "Active", cls: "bg-emerald-100 text-emerald-700" },
@@ -30,6 +32,9 @@ type ProjectDetail = {
   endDate?: string;
   description?: string;
   workflow?: WorkflowStep[];
+  projectType?: string | null;
+  itemCount?: number;
+  itemLabel?: string;
   clientId?: { companyName?: string; contactEmail?: string };
   teamMembers?: Array<{ name: string; initials?: string }>;
   createdBy?: { name: string };
@@ -37,6 +42,8 @@ type ProjectDetail = {
     id: string;
     title: string;
     status?: string;
+    workflowStep?: string | null;
+    itemNo?: number | null;
     assignedTo?: { name: string; initials?: string };
   }>;
 };
@@ -206,7 +213,14 @@ export default function ProjectDetailPage() {
 
       <Card>
         <CardHeader className="flex flex-row items-center justify-between gap-2">
-          <CardTitle className="text-base flex items-center gap-2"><ListChecks className="size-4" />Production follow-ups</CardTitle>
+          <div className="space-y-1">
+            <CardTitle className="text-base flex items-center gap-2"><ListChecks className="size-4" />Production follow-ups
+              {project.projectType && <span className="text-xs font-semibold rounded-md bg-muted px-2 py-0.5 text-muted-foreground">{PROJECT_TYPES.find((t) => t.key === project.projectType)?.label}</span>}
+            </CardTitle>
+            {CAN_UPDATE.includes(role) && !!project.workflow?.length
+              ? <ItemCountEditor projectId={id} itemCount={project.itemCount ?? 1} itemLabel={project.itemLabel ?? "Video"} />
+              : (project.itemCount ?? 1) > 1 && <p className="text-sm text-muted-foreground">{project.itemCount} items</p>}
+          </div>
           {CAN_UPDATE.includes(role) && editingSteps === null && (
             <Button variant="ghost" size="sm" onClick={() => setEditingSteps((project.workflow ?? []).map((st) => st.key))}>
               <Settings2 className="size-3.5" />{project.workflow?.length ? "Edit steps" : "Add steps"}
@@ -226,12 +240,31 @@ export default function ProjectDetailPage() {
               </div>
             </div>
           ) : project.workflow?.length ? (
-            <WorkflowTracker projectId={id} steps={project.workflow} editable={CAN_UPDATE.includes(role)} />
+            <div className="space-y-5">
+              <WorkflowTracker projectId={id} steps={project.workflow} editable={CAN_UPDATE.includes(role)} />
+              {(project.itemCount ?? 1) > 1 && (
+                <ItemProgressGrid
+                  projectId={id}
+                  steps={project.workflow}
+                  tasks={project.tasks ?? []}
+                  itemCount={project.itemCount ?? 1}
+                  itemLabel={project.itemLabel ?? "Video"}
+                  editable={CAN_UPDATE.includes(role)}
+                />
+              )}
+            </div>
           ) : (
             <p className="text-muted-foreground text-sm py-4 text-center">No follow-up steps on this project yet.</p>
           )}
         </CardContent>
       </Card>
+
+      {/* Production management: pipeline, client raw data and activity for coordination and admins; BDMs add raw data */}
+      {canMonitorProduction(role) ? (
+        <ProductionPanel projectId={id} />
+      ) : BDM_ROLES.includes(role) ? (
+        <RawDataSection projectId={id} />
+      ) : null}
 
       {project.description && (
         <Card>
@@ -265,6 +298,8 @@ export default function ProjectDetailPage() {
                       ? "bg-green-500"
                       : t.status === "IN_PROGRESS"
                       ? "bg-amber-500"
+                      : t.status === "REVISION"
+                      ? "bg-orange-500"
                       : "bg-muted-foreground/50"
                   }`}
                 />

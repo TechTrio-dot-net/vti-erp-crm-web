@@ -2,6 +2,8 @@
  * Frontend RBAC - mirrors API permission matrix
  */
 
+import { isProductionRole } from "./production";
+
 export type Role =
   | 'SUPER_ADMIN'
   | 'MANAGEMENT'
@@ -16,13 +18,18 @@ export type Role =
   | 'TEAM_MEMBER'
   | 'CLIENT'
   | 'VTI_COORDINATION'
-  | 'COORDINATION';
+  | 'COORDINATION'
+  | 'VTI_ADMIN'
+  | 'SCRIPT_WRITER'
+  | 'VIDEOGRAPHER'
+  | 'ARTIST'
+  | 'VIDEO_EDITOR';
 
 const NAV_PERMISSIONS: Record<string, Partial<Record<Role, boolean>>> = {
   '/dashboard': { SUPER_ADMIN: true, MANAGEMENT: true, PROJECT_MANAGER: true, DEVELOPER: true, DESIGNER: true, MARKETING: true, ADS_TEAM: true, SALES: true, SUPPORT: true, HR: true, TEAM_MEMBER: true },
   '/reports': { SUPER_ADMIN: true, MANAGEMENT: true, PROJECT_MANAGER: true, DEVELOPER: true, DESIGNER: true, MARKETING: true, ADS_TEAM: true, SALES: true, SUPPORT: true, HR: true, TEAM_MEMBER: true },
   '/team': { SUPER_ADMIN: true, MANAGEMENT: true, PROJECT_MANAGER: true, DEVELOPER: true, DESIGNER: true, MARKETING: true, ADS_TEAM: true, SUPPORT: true, HR: true, TEAM_MEMBER: true },
-  '/notifications': { SUPER_ADMIN: true, MANAGEMENT: true, PROJECT_MANAGER: true, DEVELOPER: true, DESIGNER: true, MARKETING: true, ADS_TEAM: true, SALES: true, SUPPORT: true, HR: true, TEAM_MEMBER: true },
+  '/notifications': { SUPER_ADMIN: true, MANAGEMENT: true, PROJECT_MANAGER: true, DEVELOPER: true, DESIGNER: true, MARKETING: true, ADS_TEAM: true, SALES: true, SUPPORT: true, HR: true, TEAM_MEMBER: true, VTI_COORDINATION: true, COORDINATION: true, VTI_ADMIN: true, SCRIPT_WRITER: true, VIDEOGRAPHER: true, ARTIST: true, VIDEO_EDITOR: true },
   '/clients': { SUPER_ADMIN: true, MANAGEMENT: true, PROJECT_MANAGER: true, MARKETING: true, SALES: true, SUPPORT: true, VTI_COORDINATION: true, COORDINATION: true },
   '/projects': { SUPER_ADMIN: true, MANAGEMENT: true, PROJECT_MANAGER: true, DEVELOPER: true, DESIGNER: true, MARKETING: true, ADS_TEAM: true, SALES: true, SUPPORT: true, TEAM_MEMBER: true, VTI_COORDINATION: true, COORDINATION: true },
   '/tasks': { SUPER_ADMIN: true, MANAGEMENT: true, PROJECT_MANAGER: true, DEVELOPER: true, DESIGNER: true, MARKETING: true, ADS_TEAM: true, SALES: true, SUPPORT: true, TEAM_MEMBER: true, VTI_COORDINATION: true, COORDINATION: true },
@@ -38,6 +45,8 @@ const NAV_PERMISSIONS: Record<string, Partial<Record<Role, boolean>>> = {
 /** Where a user lands after signing in: straight into a new quotation (clients go to their portal) */
 export function landingPath(role: string): string {
   if (role === "CLIENT") return "/portal";
+  // Production staff (script writers, videographers, artists, editors) start on their task dashboard
+  if (isProductionRole(role)) return "/production";
   return "/quotations/new";
 }
 
@@ -48,6 +57,7 @@ export function landingPath(role: string): string {
 export function homePath(role: string): string {
   if (role === "CLIENT") return "/portal";
   if (role === "VTI_COORDINATION" || role === "COORDINATION") return "/coordination";
+  if (isProductionRole(role)) return "/production";
   if (role === "SALES") return "/crm";
   return canAccessNav("/dashboard", role) ? "/dashboard" : "/quotation-dashboard";
 }

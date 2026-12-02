@@ -10,7 +10,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { ArrowLeft } from "lucide-react";
-import { WorkflowStepPicker } from "@/components/projects/Workflow";
+import { ItemsField, PROJECT_TYPES, WorkflowStepPicker, typeOfSteps } from "@/components/projects/Workflow";
 
 type Client = { id: string; companyName: string };
 
@@ -24,6 +24,13 @@ export default function NewProjectPage() {
   const [description, setDescription] = useState("");
   const [teamMembers, setTeamMembers] = useState<string[]>([]);
   const [workflow, setWorkflow] = useState<string[]>(["shoot", "video_edit"]);
+  const [itemCount, setItemCount] = useState("1");
+  const [itemLabel, setItemLabel] = useState("Video");
+  const chooseSteps = (steps: string[]) => {
+    setWorkflow(steps);
+    const type = PROJECT_TYPES.find((t) => t.key === typeOfSteps(steps));
+    if (type) setItemLabel(type.unit);
+  };
 
   const { data: clients } = useQuery({
     queryKey: ["clients"],
@@ -57,6 +64,9 @@ export default function NewProjectPage() {
       description: description || undefined,
       teamMembers,
       workflow,
+      projectType: typeOfSteps(workflow) ?? undefined,
+      itemCount: Number(itemCount) || 1,
+      itemLabel: itemLabel.trim() || undefined,
     });
   };
 
@@ -148,9 +158,10 @@ export default function NewProjectPage() {
               />
             </div>
             <div>
-              <Label>Follow-up steps</Label>
-              <div className="mt-2"><WorkflowStepPicker value={workflow} onChange={setWorkflow} /></div>
+              <Label>Service and steps</Label>
+              <div className="mt-2"><WorkflowStepPicker value={workflow} onChange={chooseSteps} /></div>
             </div>
+            <ItemsField count={itemCount} onCount={setItemCount} label={itemLabel} onLabel={setItemLabel} />
             <div>
               <Label>Team members</Label>
               <div className="mt-2 flex flex-wrap gap-2">

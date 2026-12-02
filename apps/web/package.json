@@ -12,6 +12,7 @@
     "typecheck": "tsc --noEmit",
     "deploy": "tsx src/server/scripts/deploy.ts",
     "db:local": "tsx src/server/scripts/localDb.ts",
+    "db:copy-live": "tsx src/server/scripts/copyLiveToLocal.ts",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "tsx src/server/scripts/migrate.ts",
     "db:studio": "drizzle-kit studio",

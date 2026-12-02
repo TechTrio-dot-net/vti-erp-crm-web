@@ -8,6 +8,7 @@ import { useAuthStore } from "@/store/auth";
 import { BrandMark } from "@/components/BrandLogo";
 import { canAccessNav } from "@/lib/permissions";
 import { COORDINATION_ROLES, CRM_ADMIN_ROLES, CRM_ROLES, HR_ROLES } from "@/lib/crm";
+import { PRODUCTION_MONITOR_ROLES, PRODUCTION_ROLES, PRODUCTION_SUPER_ROLES } from "@/lib/production";
 import { api } from "@/lib/api";
 import { useRealtime, type LiveNotification } from "@/lib/realtime";
 import { useMe } from "@/lib/erp/me";
@@ -22,7 +23,7 @@ import {
   Megaphone, UserCog, LogOut, Search, Menu, X,
   ChevronDown, Headset, ShieldCheck, Database, Briefcase, Settings2, Table2,
   FileSignature, IndianRupee, Layers, Mic, Star, Tag, Globe, Film, Timer,
-  Shield, SlidersHorizontal, Activity, KeyRound, PieChart, Sparkles,
+  Shield, SlidersHorizontal, Activity, KeyRound, PieChart, Sparkles, Clapperboard, ListTodo, CalendarCheck,
 } from "lucide-react";
 
 type Permission = string | string[];
@@ -43,10 +44,19 @@ const NAV: NavGroup[] = [
     { href: "/search",        label: "Search",        icon: Search },
     { href: "/notifications", label: "Notifications", icon: Bell },
   ]},
+  // Production workflow: employees' own tasks, coordination's control room, admins' overview and attendance
+  { section: "Production", icon: Clapperboard, items: [
+    { href: "/production",            label: "My Tasks",            icon: ListTodo,      roles: [...PRODUCTION_ROLES] },
+    { href: "/production/manage",     label: "Production Control",  icon: Clapperboard,  roles: [...COORDINATION_ROLES, ...PRODUCTION_SUPER_ROLES] },
+    { href: "/production/admin",      label: "Production Overview", icon: BarChart3,     roles: [...COORDINATION_ROLES, ...PRODUCTION_SUPER_ROLES, ...PRODUCTION_MONITOR_ROLES] },
+    { href: "/production/attendance", label: "Attendance",          icon: CalendarCheck, roles: [...COORDINATION_ROLES, ...PRODUCTION_SUPER_ROLES, ...PRODUCTION_MONITOR_ROLES, "HR", "VTI_HR"] },
+  ]},
   { section: "Quotations", icon: FileSignature, items: [
     { href: "/quotation-dashboard", label: "Quotation Dashboard", icon: PieChart,      permission: "dashboard.view" },
     { href: "/quotations",          label: "Quotations",          icon: FileSignature, permission: ["quotations.view", "quotations.view_all"] },
     { href: "/payments",            label: "Payments",            icon: IndianRupee,   permission: "payments.record" },
+    // Admins see the company, BDMs their own figures (Super Admin / Management hold both implicitly)
+    { href: "/business-report",     label: "Daily Business Report", icon: BarChart3,   permission: ["business_report.view_all", "business_report.view_own"] },
   ]},
   { section: "CRM", icon: Headset, roles: CRM_AND_COORDINATION, items: [
     { href: "/crm",                     label: "Dashboard",                 roles: CRM_ROLES },
@@ -55,8 +65,6 @@ const NAV: NavGroup[] = [
     { href: "/crm/reorders",            label: "Re-order Calls",            roles: [...CRM_ADMIN_ROLES, "SALES"] },
     { href: "/crm/calls",               label: "Call Log",                  roles: CRM_ROLES },
     { href: "/crm/leaderboard",         label: "Leader Dashboard",          roles: CRM_ROLES },
-    // Admins see the company, BDMs their own figures (Super Admin / Management hold both implicitly)
-    { href: "/business-report",     label: "Daily Business Report", icon: BarChart3,   permission: ["business_report.view_all", "business_report.view_own"] },
     { href: "/crm/followups-datewise",  label: "Followup Date Wise Report", roles: CRM_ROLES },
     { href: "/crm/followups",           label: "Followup Report",           roles: CRM_ROLES },
     { href: "/crm/followup-pivot",      label: "Followup Pivot Report",     roles: CRM_ROLES },
@@ -155,7 +163,8 @@ function playNotificationBeep() {
 }
 
 const isActive = (pathname: string, href: string) =>
-  pathname === href || (href !== "/crm" && pathname.startsWith(href + "/"));
+  pathname === href || (href !== "/crm" && href !== "/production" && pathname.startsWith(href + "/")) ||
+  (href === "/production" && pathname.startsWith("/production/tasks/"));
 
 /**
  * An item with `roles` or `permission` shows when the user's role is listed or their role grants the

@@ -35,7 +35,9 @@ const DialogContent = React.forwardRef<
         // Never wider than the viewport, so a dialog's content has every pixel there is and still clears the edges.
         // The column is capped at the dialog's width: without it a wide child (a table) sizes the grid to its own
         // content and the whole dialog scrolls sideways, instead of the table scrolling inside its own wrapper.
-        "fixed left-[50%] top-[50%] z-50 grid grid-cols-[minmax(0,1fr)] w-full max-w-[min(32rem,calc(100vw-2rem))] translate-x-[-50%] translate-y-[-50%] gap-4 border bg-background p-6 shadow-xl rounded-lg",
+        // Never taller than the viewport either: a long form scrolls inside the dialog instead of losing its title
+        // and buttons off the top and bottom of the screen.
+        "fixed left-[50%] top-[50%] z-50 grid grid-cols-[minmax(0,1fr)] w-full max-w-[min(32rem,calc(100vw-2rem))] max-h-[calc(100dvh-2rem)] overflow-y-auto overscroll-contain translate-x-[-50%] translate-y-[-50%] gap-4 border bg-background p-6 shadow-xl rounded-lg",
         className
       )}
       {...props}

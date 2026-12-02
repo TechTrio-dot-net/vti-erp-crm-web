@@ -1,12 +1,14 @@
-import { and, eq, inArray } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import { db } from '../db/index';
 import { projects, tasks, type ProjectStatus, type ProjectWorkflowStep, type TaskStatus, type WorkflowStatus } from '../db/schema';
+import { orderSteps, stepTaskTitle } from '../../lib/projectWorkflow';
 import { emitKanbanUpdated } from './realtime';
 
 /**
- * Project follow-up steps and tasks mirror each other: every step (shoot, video edit, post, ads) has a
- * task on the board, moving either one moves the other, and a project whose tasks are all completed
- * moves to Completed (and back to Active when one is reopened).
+ * Project follow-up steps and tasks mirror each other. A project has N items (videos, voice overs…) and every
+ * item has one task per step ("Video 3 · Shoot"). Moving tasks moves the step (a step is done when every item's
+ * task for it is done), finishing an item's step puts that item's next step in To Do, and a project whose tasks
+ * are all completed moves to Completed (and back to Active when one is reopened).
  */
 
 export const TASK_FOR_STEP: Record<WorkflowStatus, TaskStatus> = { PENDING: 'BACKLOG', IN_PROGRESS: 'IN_PROGRESS', DONE: 'COMPLETED' };
@@ -19,32 +21,64 @@ function stepStatusFromTasks(statuses: TaskStatus[]): WorkflowStatus {
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
-/** Creates the Backlog task for each step that doesn't have one yet */
-export async function createStepTasks(
-  tx: Tx | typeof db,
-  project: { id: string; endDate?: Date | null; createdBy?: string | null },
-  steps: ProjectWorkflowStep[]
-): Promise<void> {
+interface ProjectShape {
+  id: string;
+  endDate?: Date | null;
+  createdBy?: string | null;
+  itemCount?: number;
+  itemLabel?: string;
+  itemDeadlines?: Record<string, string> | null;
+}
+
+/** An item's own delivery deadline in a bulk order, else the project's end date */
+export function itemDeadline(project: { endDate?: Date | null; itemDeadlines?: Record<string, string> | null }, itemNo: number): Date | null {
+  const own = project.itemDeadlines?.[String(itemNo)];
+  return own ? new Date(own) : project.endDate ?? null;
+}
+
+/** Creates the task for every (item, step) pair that doesn't have one yet. Older tasks without an item are item 1. */
+export async function createStepTasks(tx: Tx | typeof db, project: ProjectShape, steps: ProjectWorkflowStep[]): Promise<void> {
   if (!steps.length) return;
+  const itemCount = Math.max(1, project.itemCount ?? 1);
+  const unit = project.itemLabel ?? 'Video';
   const existing = await tx
-    .select({ step: tasks.workflowStep })
+    .select({ step: tasks.workflowStep, itemNo: sql<number>`coalesce(${tasks.itemNo}, 1)` })
     .from(tasks)
     .where(and(eq(tasks.projectId, project.id), inArray(tasks.workflowStep, steps.map((s) => s.key))));
-  const have = new Set(existing.map((e) => e.step));
-  const missing = steps.filter((s) => !have.has(s.key));
-  if (!missing.length) return;
-  await tx.insert(tasks).values(
-    missing.map((step, i) => ({
-      projectId: project.id,
-      title: step.label,
-      status: TASK_FOR_STEP[step.status],
-      completedAt: step.status === 'DONE' ? new Date() : null,
-      workflowStep: step.key,
-      position: i + 1,
-      deadline: project.endDate ?? null,
-      createdBy: project.createdBy ?? null,
-    }))
-  );
+  const have = new Set(existing.map((e) => `${e.step}:${e.itemNo}`));
+
+  const ordered = orderSteps(steps);
+  const rows: Array<typeof tasks.$inferInsert> = [];
+  for (let item = 1; item <= itemCount; item++) {
+    ordered.forEach((step, i) => {
+      if (have.has(`${step.key}:${item}`)) return;
+      rows.push({
+        projectId: project.id,
+        title: stepTaskTitle(step.key, item, itemCount, unit),
+        status: TASK_FOR_STEP[step.status],
+        completedAt: step.status === 'DONE' ? new Date() : null,
+        workflowStep: step.key,
+        itemNo: item,
+        // Item by item, steps in order, so the board lists video 1's steps before video 2's
+        position: item * 100 + i,
+        deadline: itemDeadline(project, item),
+        createdBy: project.createdBy ?? null,
+      });
+    });
+  }
+  for (let i = 0; i < rows.length; i += 500) await tx.insert(tasks).values(rows.slice(i, i + 500));
+}
+
+/** Keeps step task titles in line with the item count ("Shoot" ↔ "Video 1 · Shoot") */
+export async function retitleStepTasks(tx: Tx | typeof db, projectId: string, itemCount: number, unit: string): Promise<void> {
+  const rows = await tx
+    .select({ id: tasks.id, title: tasks.title, step: tasks.workflowStep, itemNo: sql<number>`coalesce(${tasks.itemNo}, 1)` })
+    .from(tasks)
+    .where(and(eq(tasks.projectId, projectId), sql`${tasks.workflowStep} IS NOT NULL`));
+  for (const r of rows) {
+    const title = stepTaskTitle(r.step!, r.itemNo, itemCount, unit);
+    if (title !== r.title) await tx.update(tasks).set({ title, itemNo: r.itemNo }).where(eq(tasks.id, r.id));
+  }
 }
 
 /** Moves the tasks behind one step to match it (from the project page's Pending / In progress / Done) */
@@ -56,7 +90,43 @@ export async function setStepTasks(projectId: string, stepKey: string, status: W
     .where(and(eq(tasks.projectId, projectId), eq(tasks.workflowStep, stepKey)));
 }
 
-/** Recomputes step statuses from their tasks, then completes or reopens the project */
+/**
+ * When an item finishes a step, its next step is ready: Backlog → To Do. Only promotes (never moves a task back),
+ * and the first step stays where coordination put it.
+ */
+async function promoteReadySteps(
+  projectId: string,
+  workflow: ProjectWorkflowStep[],
+  projectTasks: Array<{ id: string; status: TaskStatus; step: string | null; itemNo: number }>
+): Promise<boolean> {
+  const order = orderSteps(workflow).map((s) => s.key);
+  if (order.length < 2) return false;
+  const byItem = new Map<number, Map<string, typeof projectTasks>>();
+  for (const t of projectTasks) {
+    if (!t.step) continue;
+    const steps = byItem.get(t.itemNo) ?? new Map();
+    steps.set(t.step, [...(steps.get(t.step) ?? []), t]);
+    byItem.set(t.itemNo, steps);
+  }
+  const promote: string[] = [];
+  for (const steps of byItem.values()) {
+    for (let i = 1; i < order.length; i++) {
+      const before = order.slice(0, i).flatMap((k) => steps.get(k) ?? []);
+      if (!before.length || !before.every((t) => t.status === 'COMPLETED')) break;
+      for (const t of steps.get(order[i]) ?? []) {
+        if (t.status === 'BACKLOG') {
+          promote.push(t.id);
+          t.status = 'TO_DO';
+        }
+      }
+    }
+  }
+  if (!promote.length) return false;
+  await db.update(tasks).set({ status: 'TO_DO', updatedAt: new Date() }).where(and(eq(tasks.projectId, projectId), inArray(tasks.id, promote)));
+  return true;
+}
+
+/** Recomputes step statuses and counts from their tasks, readies next steps, then completes or reopens the project */
 export async function syncProjectFromTasks(projectId: string | null | undefined, actorId?: string): Promise<void> {
   if (!projectId) return;
   const [project] = await db
@@ -67,9 +137,11 @@ export async function syncProjectFromTasks(projectId: string | null | undefined,
   if (!project) return;
 
   const projectTasks = await db
-    .select({ status: tasks.status, step: tasks.workflowStep })
+    .select({ id: tasks.id, status: tasks.status, step: tasks.workflowStep, itemNo: sql<number>`coalesce(${tasks.itemNo}, 1)` })
     .from(tasks)
     .where(eq(tasks.projectId, projectId));
+
+  const promoted = await promoteReadySteps(projectId, project.workflow, projectTasks);
 
   const now = new Date().toISOString();
   let workflowChanged = false;
@@ -77,9 +149,12 @@ export async function syncProjectFromTasks(projectId: string | null | undefined,
     const linked = projectTasks.filter((t) => t.step === step.key).map((t) => t.status);
     if (!linked.length) return step;
     const status = stepStatusFromTasks(linked);
-    if (status === step.status) return step;
+    const done = linked.filter((s) => s === 'COMPLETED').length;
+    const total = linked.length;
+    if (status === step.status && done === step.done && total === step.total) return step;
     workflowChanged = true;
-    return { ...step, status, updatedAt: now, updatedBy: actorId ?? step.updatedBy };
+    const moved = status !== step.status;
+    return { ...step, status, done, total, ...(moved && { updatedAt: now, updatedBy: actorId ?? step.updatedBy }) };
   });
 
   let projectStatus: ProjectStatus = project.projectStatus;
@@ -91,8 +166,8 @@ export async function syncProjectFromTasks(projectId: string | null | undefined,
 
   if (workflowChanged || projectStatus !== project.projectStatus) {
     await db.update(projects).set({ workflow, projectStatus, updatedAt: new Date() }).where(eq(projects.id, projectId));
-    emitKanbanUpdated({ projectId });
   }
+  if (workflowChanged || promoted || projectStatus !== project.projectStatus) emitKanbanUpdated({ projectId });
 }
 
 /** Project of a task, for syncing after the task changes */

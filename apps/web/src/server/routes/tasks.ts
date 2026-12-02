@@ -8,8 +8,12 @@ import { inClientProjects, inCreatedProjects, pick } from '../lib/scopes';
 import { toApi } from '../lib/serialize';
 import { emitKanbanUpdated } from '../lib/realtime';
 import { background } from '../lib/background';
-import { projectOfTask, syncProjectFromTasks } from '../lib/projectSync';
+import { itemDeadline, projectOfTask, syncProjectFromTasks } from '../lib/projectSync';
+import { statusHistory, timingForTasks, withTiming } from '../lib/taskTiming';
 import { notifyUsers } from '../services/activityService';
+import { approveTask, stepCrew } from '../services/production';
+import { PRODUCTION_ROLE_LABELS, isProductionStep } from '../../lib/production';
+import { STEP_LABELS } from '../../lib/projectWorkflow';
 import {
   sendEmail,
   taskAssignedTemplate,
@@ -45,6 +49,17 @@ function findTaskWithRelations(id: string) {
 async function userName(id: string): Promise<string | undefined> {
   const [u] = await db.select({ name: users.name }).from(users).where(eq(users.id, id)).limit(1);
   return u?.name;
+}
+
+/**
+ * On a production task, Completed means approved: moving it there on the board runs the production approval, so the
+ * hand-in becomes the approved version later stages work from (the approved script on the shoot and edit tasks)
+ * and the team is notified. Returns true when it handled the completion.
+ */
+async function completeProductionTask(req: AuthRequest, task: { id: string; status: string; workflowStep: string | null }, status: unknown) {
+  if (status !== 'COMPLETED' || task.status === 'COMPLETED' || !isProductionStep(task.workflowStep)) return false;
+  await approveTask({ id: req.user!.id, role: req.user!.role }, task.id, { fromBoard: true });
+  return true;
 }
 
 /** Side effects run after the response is sent; failures are logged, never surfaced to the caller */
@@ -90,7 +105,7 @@ router.get('/', requirePermission('tasks', 'read'), async (req: AuthRequest, res
       with: listRelations,
       orderBy: [asc(tasks.position), asc(tasks.createdAt)],
     });
-    res.json(toApi(rows));
+    res.json(toApi(await withTiming(rows)));
   } catch (err) {
     sendError(res, err, 'Failed to fetch tasks');
   }
@@ -106,7 +121,38 @@ router.get('/:id', requirePermission('tasks', 'read'), async (req: AuthRequest, 
     if (req.user?.role === 'CLIENT' && task.project?.clientId !== req.user.clientId) {
       return res.status(403).json({ message: 'Forbidden' });
     }
-    res.json(toApi(task));
+    const [timing, history, crew] = await Promise.all([timingForTasks([task.id]), statusHistory(task.id), stepCrew(db, task)]);
+    // Production step tasks are assigned per role (videographer + optional artist on a shoot), not to anyone
+    const slot = (role: string, t: { id: string; status: string; assignedTo: string | null; assigneeName: string | null } | null) => ({
+      role,
+      label: PRODUCTION_ROLE_LABELS[role] ?? role,
+      taskId: t?.id ?? null,
+      status: t?.status ?? null,
+      assignedTo: t?.assignedTo ?? null,
+      assigneeName: t?.assigneeName ?? null,
+    });
+    const [owner] = crew
+      ? await db
+          .select({ endDate: projects.endDate, itemDeadlines: projects.itemDeadlines, itemCount: projects.itemCount, itemLabel: projects.itemLabel })
+          .from(projects)
+          .where(eq(projects.id, task.projectId))
+          .limit(1)
+      : [];
+    const itemNo = task.itemNo ?? 1;
+    const production = crew && {
+      // The item's delivery date in a bulk order: its own, or the project end date when it has none
+      item: owner && {
+        label: owner.itemCount > 1 ? `${owner.itemLabel} ${itemNo}` : owner.itemLabel,
+        deadline: itemDeadline(owner, itemNo),
+        own: !!owner.itemDeadlines[String(itemNo)],
+      },
+      step: task.workflowStep,
+      stepLabel: STEP_LABELS[task.workflowStep!] ?? task.workflowStep,
+      itemNo: task.itemNo,
+      main: slot(crew.rule.role, crew.main),
+      extras: crew.extras.map((e) => slot(e.role, e.task)),
+    };
+    res.json({ ...toApi(task), timeTracking: timing.get(task.id), statusHistory: history, production: production || null });
   } catch (err) {
     sendError(res, err, 'Failed to fetch task');
   }
@@ -118,7 +164,11 @@ router.post('/', requirePermission('tasks', 'create'), async (req, res) => {
     const values = pickColumns(tasks, req.body, EDITABLE_FIELDS);
     const [created] = await db
       .insert(tasks)
-      .values({ ...values, createdBy: authReq.user!.id } as typeof tasks.$inferInsert)
+      .values({
+        ...values,
+        createdBy: authReq.user!.id,
+        ...(values.assignedTo && { assignedAt: new Date(), assignedBy: authReq.user!.id }),
+      } as typeof tasks.$inferInsert)
       .returning({ id: tasks.id });
     const task = (await findTaskWithRelations(created.id))!;
     await syncProjectFromTasks(task.projectId, authReq.user!.id);
@@ -161,18 +211,25 @@ router.patch('/:id', requirePermission('tasks', 'update'), async (req, res) => {
     const authReq = req as AuthRequest;
     const id = req.params.id as string;
     const [prev] = await db
-      .select({ status: tasks.status, assignedTo: tasks.assignedTo, projectId: tasks.projectId })
+      .select({ id: tasks.id, status: tasks.status, assignedTo: tasks.assignedTo, projectId: tasks.projectId, workflowStep: tasks.workflowStep })
       .from(tasks)
       .where(eq(tasks.id, id))
       .limit(1);
     if (!prev) return res.status(404).json({ message: 'Task not found' });
 
     const updates: Partial<typeof tasks.$inferInsert> = pickColumns(tasks, req.body, EDITABLE_FIELDS);
+    // The approval sets the status (and checks who may approve) before the other fields are saved
+    if (await completeProductionTask(authReq, prev, updates.status)) delete updates.status;
     const becameCompleted = updates.status === 'COMPLETED' && prev.status !== 'COMPLETED';
+    // (production completions were handled above and announced by the production approval)
     const enteredReview = updates.status === 'REVIEW' && prev.status !== 'REVIEW';
     const reassignedTo = updates.assignedTo && updates.assignedTo !== prev.assignedTo ? updates.assignedTo : null;
     if (becameCompleted) updates.completedAt = new Date();
     else if (updates.status && updates.status !== 'COMPLETED') updates.completedAt = null;
+    if (reassignedTo) {
+      updates.assignedAt = new Date();
+      updates.assignedBy = authReq.user!.id;
+    }
 
     if (Object.keys(updates).length > 0) {
       await db.update(tasks).set(updates).where(eq(tasks.id, id));
@@ -265,6 +322,17 @@ router.patch('/:id/reorder', requirePermission('tasks', 'update'), async (req, r
   try {
     const status = req.body?.status as typeof tasks.$inferSelect.status;
     const position = typeof req.body?.position === 'number' ? req.body.position : undefined;
+    const [current] = await db
+      .select({ id: tasks.id, status: tasks.status, workflowStep: tasks.workflowStep })
+      .from(tasks)
+      .where(eq(tasks.id, req.params.id as string))
+      .limit(1);
+    if (!current) return res.status(404).json({ message: 'Task not found' });
+    if (await completeProductionTask(req as AuthRequest, current, status)) {
+      if (position !== undefined) await db.update(tasks).set({ position }).where(eq(tasks.id, current.id));
+      const done = await db.query.tasks.findFirst({ where: eq(tasks.id, current.id), with: { assignee: pick.userName, project: pick.projectName } });
+      return res.json(toApi(done!));
+    }
     // Single write; completedAt follows the target status only
     const [moved] = await db
       .update(tasks)

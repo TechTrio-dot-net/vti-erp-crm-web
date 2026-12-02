@@ -33,11 +33,11 @@ const PRIORITY_COLORS: Record<string, string> = {
 };
 
 const STATUS_LABEL: Record<string, string> = {
-  BACKLOG: "Backlog", TO_DO: "To Do", IN_PROGRESS: "In Progress", REVIEW: "Review",
+  BACKLOG: "Backlog", TO_DO: "To Do", IN_PROGRESS: "In Progress", REVIEW: "Review", REVISION: "Changes requested",
 };
 
 const STATUS_DOT: Record<string, string> = {
-  BACKLOG: "bg-slate-400", TO_DO: "bg-blue-400", IN_PROGRESS: "bg-amber-400", REVIEW: "bg-purple-400",
+  BACKLOG: "bg-slate-400", TO_DO: "bg-blue-400", IN_PROGRESS: "bg-amber-400", REVIEW: "bg-purple-400", REVISION: "bg-orange-400",
 };
 
 // ── Personal dashboard ─────────────────────────────────────────────────────

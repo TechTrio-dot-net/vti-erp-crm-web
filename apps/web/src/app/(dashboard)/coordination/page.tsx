@@ -13,7 +13,7 @@ import { compactInr, fmtDate, inr, isCoordination, isCrmAdmin } from "@/lib/crm"
 import { useCrmUi } from "@/store/crm";
 import { Button } from "@/components/ui/button";
 import { DataTable, ErrorState, LoadingBlock, PageHeader, StatCard } from "@/components/crm/ui";
-import { CreateProjectDialog, STATUS_META, WORKFLOW_STEPS, WorkflowChips, type WorkflowStep } from "@/components/projects/Workflow";
+import { CreateProjectDialog, STATUS_META, WORKFLOW_STEPS, WorkflowChips, stepIcon, type WorkflowStep } from "@/components/projects/Workflow";
 
 type Dashboard = {
   totals: {
@@ -46,7 +46,10 @@ export default function CoordinationDashboardPage() {
   if (isLoading || !data) return <div className="page space-y-5"><PageHeader title="Dashboard" /><LoadingBlock rows={8} /></div>;
 
   const t = data.totals;
-  const steps = WORKFLOW_STEPS.map((s) => data.steps.find((x) => x.key === s.key) ?? { key: s.key, label: s.label, pending: 0, inProgress: 0, done: 0 });
+  // Steps used by open projects (or the usual video steps when there are none), in production order
+  const used = WORKFLOW_STEPS.filter((s) => data.steps.some((x) => x.key === s.key));
+  const steps = (used.length ? used : WORKFLOW_STEPS.filter((s) => ["shoot", "video_edit", "post", "ads"].includes(s.key)))
+    .map((s) => data.steps.find((x) => x.key === s.key) ?? { key: s.key, label: s.label, pending: 0, inProgress: 0, done: 0 });
   const maxBdm = Math.max(1, ...data.bdmHours.map((b) => b.minutes));
 
   return (
@@ -79,7 +82,7 @@ export default function CoordinationDashboardPage() {
         </div>
         <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-4">
           {steps.map((s) => {
-            const Icon = WORKFLOW_STEPS.find((w) => w.key === s.key)!.icon;
+            const Icon = stepIcon(s.key);
             const total = s.pending + s.inProgress + s.done;
             return (
               <div key={s.key} className="rounded-xl border border-border/60 p-4 space-y-3">

@@ -38,6 +38,8 @@ import hrRoutes from '../routes/hr';
 import exportRoutes from '../routes/exports';
 import callRoutes from '../routes/calls';
 import coordinationRoutes from '../routes/coordination';
+import productionRoutes from '../routes/production';
+import attendanceRoutes from '../routes/attendance';
 import realtimeRoutes from '../routes/realtime';
 import cronRoutes from '../routes/cron';
 import assistantRoutes from '../routes/assistant';
@@ -65,6 +67,9 @@ export function setupModules(app: Express) {
   app.use('/api/crm', crmRoutes);
   app.use('/api/calls', callRoutes);
   app.use('/api/coordination', coordinationRoutes);
+  // Production workflow (script → shoot → edit, voice over, dubbing) and staff attendance
+  app.use('/api/production', productionRoutes);
+  app.use('/api/attendance', attendanceRoutes);
   app.use('/api/integrations', integrationRoutes);
 
   // Masters, HR and configuration

@@ -15,6 +15,8 @@ type Project = {
   clientEmail?: string | null;
   clientId?: { companyName?: string };
   workflow?: WorkflowStep[];
+  itemCount?: number;
+  itemLabel?: string;
   teamMembers?: Array<{ name: string }>;
   createdBy?: { name: string };
 };
@@ -173,7 +175,10 @@ export default function ProjectsPage() {
                         <ExternalLink className="size-3.5" />
                       </Link>
                     </div>
-                    <div className="text-xs text-muted-foreground mb-3">{p.clientId?.companyName ?? p.clientName}</div>
+                    <div className="text-xs text-muted-foreground mb-3">
+                      {p.clientId?.companyName ?? p.clientName}
+                      {(p.itemCount ?? 1) > 1 && <span className="font-semibold text-foreground"> · {p.itemCount} {(p.itemLabel ?? "Video").toLowerCase()}{(p.itemLabel ?? "").endsWith("s") ? "" : "s"}</span>}
+                    </div>
                     {p.workflow && p.workflow.length > 0 && <div className="mb-3"><WorkflowChips steps={p.workflow} /></div>}
                     {p.teamMembers && p.teamMembers.length > 0 && (
                       <div className="flex items-center gap-1.5 text-xs text-muted-foreground">

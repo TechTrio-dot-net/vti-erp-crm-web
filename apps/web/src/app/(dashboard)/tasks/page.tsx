@@ -3,6 +3,7 @@
 import { useState, useEffect } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useSearchParams } from "next/navigation";
+import Link from "next/link";
 import { api } from "@/lib/api";
 import { useAuthStore } from "@/store/auth";
 import { Button } from "@/components/ui/button";
@@ -11,14 +12,16 @@ import { Label } from "@/components/ui/label";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { toast } from "sonner";
 import confetti from "canvas-confetti";
-import { Copy, Square, Plus, Trash2 } from "lucide-react";
+import { Copy, Square, Plus, Trash2, FileText } from "lucide-react";
 import { Skeleton } from "@/components/ui/skeleton";
+import { TaskTimeBadges, TaskTimeBreakdown, type StatusPeriod, type TaskTiming } from "@/components/tasks/TaskTimeTracking";
 
 type Task = {
   id: string; title: string; status: string; priority: string;
   deadline?: string;
   assignedTo?: { name: string; initials?: string };
   projectId?: { projectName: string };
+  timeTracking?: TaskTiming;
 };
 type TaskDetail = Task & {
   description?: string;
@@ -26,7 +29,44 @@ type TaskDetail = Task & {
   rejectionReason?: string;
   createdBy?: { name: string; initials?: string };
   assignedTo?: { id?: string; name: string; initials?: string };
+  statusHistory?: StatusPeriod[];
+  /** Production step tasks are assigned per role: the step's main role and, on a shoot, an optional artist */
+  production?: {
+    step: string; stepLabel: string; itemNo: number | null;
+    /** The item's delivery date in a bulk order (its own, or the project end date) */
+    item: { label: string; deadline: string | null; own: boolean } | null;
+    main: CrewSlot;
+    extras: CrewSlot[];
+  } | null;
 };
+type CrewSlot = { role: string; label: string; taskId: string | null; status: string | null; assignedTo: string | null; assigneeName: string | null };
+type DirectoryUser = { id: string; name: string; role?: string };
+
+/** When an extra role is used, so coordinators know when to leave it empty */
+const EXTRA_ROLE_HINTS: Record<string, string> = {
+  ARTIST: "Only for videos with on-camera talent, e.g. green screen or anchor.",
+};
+
+/** The item's delivery date under the task's own deadline, flagged when the task is due after it */
+function ItemDeadlineNote({ item, taskDay }: { item: { label: string; deadline: string | null; own: boolean }; taskDay: string }) {
+  const itemDay = item.deadline ? item.deadline.slice(0, 10) : "";
+  if (!itemDay) return <p className="text-xs text-muted-foreground">{item.label} delivery: no deadline set</p>;
+  const shown = new Date(`${itemDay}T00:00:00`).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" });
+  const late = !!taskDay && taskDay > itemDay;
+  return (
+    <p className={`text-xs ${late ? "text-destructive font-medium" : "text-muted-foreground"}`}>
+      {item.label} delivery: {shown}{item.own ? "" : " (project end)"}
+      {late && " · this task is due after it"}
+    </p>
+  );
+}
+
+/** People of one role, keeping the current assignee even if they no longer match (inactive, role changed) */
+function peopleFor(users: DirectoryUser[], slot: CrewSlot) {
+  const list = users.filter((u) => u.role === slot.role);
+  if (slot.assignedTo && !list.some((u) => u.id === slot.assignedTo)) list.unshift({ id: slot.assignedTo, name: slot.assigneeName ?? "Current assignee", role: slot.role });
+  return list;
+}
 
 // Mirrors the API permission matrix: tasks "full" may delete
 const CAN_DELETE_TASKS = ["SUPER_ADMIN", "MANAGEMENT", "PROJECT_MANAGER", "MARKETING", "ADS_TEAM"];
@@ -43,11 +83,12 @@ function ElapsedTime({ startTime }: { startTime: string }) {
   return <>{`${Math.floor(mins / 60)}h ${mins % 60}m`}</>;
 }
 
-function TaskDetailDialog({ open, loading, task, users, onClose }: {
+function TaskDetailDialog({ open, loading, task, fetchedAt, users, onClose }: {
   open: boolean;
   loading: boolean;
   task?: TaskDetail;
-  users: Array<{ id: string; name: string }>;
+  fetchedAt: number;
+  users: DirectoryUser[];
   onClose: () => void;
 }) {
   const queryClient = useQueryClient();
@@ -60,6 +101,11 @@ function TaskDetailDialog({ open, loading, task, users, onClose }: {
     assignedTo: task?.assignedTo?.id ?? "",
     deadline: task?.deadline ? task.deadline.slice(0, 10) : "",
   }));
+  const production = task?.production ?? null;
+  const [crewMain, setCrewMain] = useState(production?.main.assignedTo ?? "");
+  const [crewExtras, setCrewExtras] = useState<Record<string, string>>(() =>
+    Object.fromEntries((production?.extras ?? []).map((e) => [e.role, e.assignedTo ?? ""]))
+  );
 
   const refresh = () => {
     queryClient.invalidateQueries({ queryKey: ["tasks"] });
@@ -68,8 +114,23 @@ function TaskDetailDialog({ open, loading, task, users, onClose }: {
   };
 
   const saveMutation = useMutation({
-    mutationFn: (body: object) => api(`/tasks/${task!.id}`, { method: "PATCH", body: JSON.stringify(body) }),
+    mutationFn: async (body: object) => {
+      await api(`/tasks/${task!.id}`, { method: "PATCH", body: JSON.stringify(body) });
+      if (!production) return;
+      // Only the slots that changed, so an untouched one is never reassigned or removed
+      const crew: { main?: string | null; extras?: Record<string, string | null> } = {};
+      if (crewMain !== (production.main.assignedTo ?? "")) crew.main = crewMain || null;
+      const extras = Object.fromEntries(
+        production.extras.filter((e) => (crewExtras[e.role] ?? "") !== (e.assignedTo ?? "")).map((e) => [e.role, crewExtras[e.role] || null])
+      );
+      if (Object.keys(extras).length) crew.extras = extras;
+      if (crew.main !== undefined || crew.extras) {
+        await api(`/production/tasks/${task!.id}/crew`, { method: "PUT", body: JSON.stringify(crew) });
+      }
+    },
     onSuccess: () => { toast.success("Task saved"); refresh(); onClose(); },
+    // A failed crew change after the details saved still leaves the board stale
+    onError: (err: Error) => { toast.error(err.message || "Could not save the task"); refresh(); },
   });
 
   const deleteMutation = useMutation({
@@ -97,7 +158,8 @@ function TaskDetailDialog({ open, loading, task, users, onClose }: {
                 description: form.description.trim() || null,
                 status: form.status,
                 priority: form.priority,
-                assignedTo: form.assignedTo || null,
+                // Production tasks are assigned per role through the crew endpoint
+                ...(!production && { assignedTo: form.assignedTo || null }),
                 deadline: form.deadline || null,
               });
             }}
@@ -118,7 +180,7 @@ function TaskDetailDialog({ open, loading, task, users, onClose }: {
             </div>
             <div className="space-y-1.5">
               <Label htmlFor="td-desc">Description</Label>
-              <textarea id="td-desc" value={form.description} onChange={set("description")} rows={3} className="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm resize-none focus:outline-none focus:ring-2 focus:ring-ring" />
+              <textarea id="td-desc" value={form.description} onChange={set("description")} rows={2}className="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm resize-none focus:outline-none focus:ring-2 focus:ring-ring" />
             </div>
             <div className="grid grid-cols-2 gap-3">
               <div className="space-y-1.5">
@@ -135,19 +197,60 @@ function TaskDetailDialog({ open, loading, task, users, onClose }: {
                   <option value="HIGH">High</option>
                 </select>
               </div>
-              <div className="space-y-1.5">
-                <Label>Assigned to</Label>
-                <select value={form.assignedTo} onChange={set("assignedTo")} className={fieldCls}>
-                  <option value="">Unassigned</option>
-                  {users.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}
-                </select>
-              </div>
+              {production ? (
+                <div className="space-y-1.5">
+                  <Label htmlFor="td-main">{production.main.label}</Label>
+                  <select
+                    id="td-main" value={crewMain} onChange={(e) => setCrewMain(e.target.value)} className={fieldCls}
+                    disabled={production.main.status === "COMPLETED"}
+                  >
+                    <option value="">Unassigned</option>
+                    {peopleFor(users, production.main).map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}
+                  </select>
+                </div>
+              ) : (
+                <div className="space-y-1.5">
+                  <Label>Assigned to</Label>
+                  <select value={form.assignedTo} onChange={set("assignedTo")} className={fieldCls}>
+                    <option value="">Unassigned</option>
+                    {users.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}
+                  </select>
+                </div>
+              )}
               <div className="space-y-1.5">
                 <Label>Deadline</Label>
                 <Input type="date" value={form.deadline} onChange={set("deadline")} />
+                {production?.item && <ItemDeadlineNote item={production.item} taskDay={form.deadline} />}
               </div>
+              {production?.extras.map((slot) => {
+                const started = !!slot.status && slot.status !== "BACKLOG" && slot.status !== "TO_DO";
+                return (
+                  <div key={slot.role} className="space-y-1.5 col-span-2">
+                    <Label htmlFor={`td-extra-${slot.role}`}>{slot.label} <span className="font-normal text-muted-foreground">(optional)</span></Label>
+                    <select
+                      id={`td-extra-${slot.role}`} className={fieldCls}
+                      value={crewExtras[slot.role] ?? ""}
+                      onChange={(e) => setCrewExtras((c) => ({ ...c, [slot.role]: e.target.value }))}
+                      disabled={slot.status === "COMPLETED"}
+                    >
+                      {/* Once the artist has started, their task can go to another artist but not be dropped */}
+                      {!started && <option value="">Not needed</option>}
+                      {peopleFor(users, slot).map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}
+                    </select>
+                    {EXTRA_ROLE_HINTS[slot.role] && <p className="text-xs text-muted-foreground">{EXTRA_ROLE_HINTS[slot.role]}</p>}
+                  </div>
+                );
+              })}
             </div>
-            <DialogFooter className="pt-2 sm:justify-between">
+            {production && production.step !== "script" && production.step !== "translation" && (
+              <Link href={`/production/tasks/${task.id}`} className="inline-flex w-fit items-center gap-1.5 text-xs font-medium text-foreground underline decoration-primary decoration-2 underline-offset-4 hover:text-muted-foreground">
+                <FileText className="size-3.5" />Open the brief and approved script
+              </Link>
+            )}
+            <TaskTimeBreakdown status={task.status} timing={task.timeTracking} history={task.statusHistory} fetchedAt={fetchedAt} />
+            {/* Pinned to the bottom of the scrolling dialog so Save is always in reach */}
+            <DialogFooter className="sticky bottom-0 z-10 -mx-6 -mb-6 mt-2 gap-2 border-t bg-background px-6 py-4 sm:justify-between after:absolute after:inset-x-0 after:top-full after:h-6 after:bg-background">
+
               {CAN_DELETE_TASKS.includes(role) ? (
                 <Button
                   type="button" variant="ghost" className="text-muted-foreground hover:text-destructive"
@@ -174,6 +277,7 @@ const COLS = [
   { key: "TO_DO",       label: "To Do",        color: "border-t-blue-400",    dot: "bg-blue-400"    },
   { key: "IN_PROGRESS", label: "In Progress",  color: "border-t-amber-400",   dot: "bg-amber-400"   },
   { key: "REVIEW",      label: "Review",       color: "border-t-purple-400",  dot: "bg-purple-400"  },
+  { key: "REVISION",    label: "Changes requested", color: "border-t-orange-400", dot: "bg-orange-400" },
   { key: "COMPLETED",   label: "Completed",    color: "border-t-emerald-400", dot: "bg-emerald-400" },
 ] as const;
 
@@ -224,12 +328,12 @@ export default function TasksKanbanPage() {
     },
   });
 
-  const { data: tasks, isLoading, isError } = useQuery({
+  const { data: tasks, isLoading, isError, dataUpdatedAt: tasksFetchedAt } = useQuery({
     queryKey: ["tasks", projectFilter],
     queryFn: () => api<Task[]>(`/tasks${projectFilter ? `?projectId=${projectFilter}` : ""}`),
   });
 
-  const { data: taskDetail, isLoading: taskDetailLoading } = useQuery({
+  const { data: taskDetail, isLoading: taskDetailLoading, dataUpdatedAt: taskDetailFetchedAt } = useQuery({
     queryKey: ["task", selectedTaskId],
     queryFn: () => api<TaskDetail>(`/tasks/${selectedTaskId}`),
     enabled: !!selectedTaskId,
@@ -279,11 +383,12 @@ export default function TasksKanbanPage() {
           .catch(() => {});
       }
     },
-    onError: (_err, _vars, context) => {
+    onError: (err, _vars, context) => {
       if (context?.previous) {
         queryClient.setQueryData(["tasks", projectFilter], context.previous);
       }
-      toast.error("Failed to move task. Please try again.");
+      // Production tasks explain why (only coordination approves, earlier stage first…)
+      toast.error((err as Error)?.message || "Failed to move task. Please try again.");
     },
     onSettled: () => {
       queryClient.invalidateQueries({ queryKey: ["tasks"] });
@@ -443,6 +548,8 @@ export default function TasksKanbanPage() {
                         </p>
                       )}
 
+                      <TaskTimeBadges status={t.status} timing={t.timeTracking} fetchedAt={tasksFetchedAt} />
+
                       {/* Footer */}
                       <div className="flex items-center justify-between mt-1">
                         {(t.assignedTo as { name?: string })?.name ? (
@@ -594,6 +701,7 @@ export default function TasksKanbanPage() {
         open={!!selectedTaskId}
         loading={taskDetailLoading}
         task={taskDetail}
+        fetchedAt={taskDetailFetchedAt}
         users={users ?? []}
         onClose={() => setSelectedTaskId(null)}
       />

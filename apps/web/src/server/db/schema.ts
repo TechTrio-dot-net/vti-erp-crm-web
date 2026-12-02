@@ -32,7 +32,8 @@ export type Role =
   | 'CLIENT';
 
 export type TaskPriority = 'LOW' | 'MEDIUM' | 'HIGH';
-export type TaskStatus = 'BACKLOG' | 'TO_DO' | 'IN_PROGRESS' | 'REVIEW' | 'COMPLETED';
+/** REVISION: sent back after review ("Revision Required"); production work resumes from it */
+export type TaskStatus = 'BACKLOG' | 'TO_DO' | 'IN_PROGRESS' | 'REVIEW' | 'REVISION' | 'COMPLETED';
 export type ProjectStatus = 'ACTIVE' | 'ON_HOLD' | 'COMPLETED';
 export type ContentPlatform = 'INSTAGRAM' | 'FACEBOOK' | 'LINKEDIN' | 'YOUTUBE';
 export type PostType = 'REEL' | 'CAROUSEL' | 'STATIC' | 'STORY' | 'VIDEO';
@@ -219,7 +220,16 @@ export const services = pgTable('services', {
 });
 
 export type WorkflowStatus = 'PENDING' | 'IN_PROGRESS' | 'DONE';
-export type ProjectWorkflowStep = { key: string; label: string; status: WorkflowStatus; updatedAt: string | null; updatedBy: string | null };
+/** done/total count the step's tasks (one per item), so cards can show "Shoot 3/10" */
+export type ProjectWorkflowStep = {
+  key: string;
+  label: string;
+  status: WorkflowStatus;
+  updatedAt: string | null;
+  updatedBy: string | null;
+  done?: number;
+  total?: number;
+};
 
 export const projects = pgTable(
   'projects',
@@ -235,6 +245,17 @@ export const projects = pgTable(
     description: text(),
     /** Production follow-ups once the deal is finalised (shoot, video edit, post, ads) */
     workflow: jsonb().$type<ProjectWorkflowStep[]>().notNull().default([]),
+    /** Service the project delivers (PROJECT_TYPES in src/lib/projectWorkflow.ts); null for older projects */
+    projectType: text(),
+    /** How many items (videos, voice overs, pages…) go through the steps; each item gets its own tasks */
+    itemCount: integer().notNull().default(1),
+    /** What one item is called: "Video", "Voice over"… */
+    itemLabel: text().notNull().default('Video'),
+    /**
+     * Each item's own delivery deadline in a bulk order ({"3": ISO date}): video 3 can be due before video 1. An item
+     * without one falls back to endDate. Its stage tasks take it as their default deadline.
+     */
+    itemDeadlines: jsonb().$type<Record<string, string>>().notNull().default({}),
     createdBy: uuid().references(() => users.id, { onDelete: 'set null' }),
     ...timestamps,
   },
@@ -273,6 +294,17 @@ export const tasks = pgTable(
     completedAt: ts(),
     /** The project follow-up step (shoot, video_edit, post, ads) this task tracks; kept in sync both ways */
     workflowStep: text(),
+    /** Which item of the project (video 1, 2, …) this step task is for; null on older tasks means item 1 */
+    itemNo: integer(),
+    /** Production role the task is for (SCRIPT_WRITER, VIDEOGRAPHER, ARTIST, VIDEO_EDITOR); null outside production */
+    productionRole: text(),
+    /** When the current assignee was given the task, and by whom */
+    assignedAt: ts(),
+    assignedBy: uuid().references((): AnyPgColumn => users.id, { onDelete: 'set null' }),
+    /** Times coordination sent the task back for changes */
+    revisionCount: integer().notNull().default(0),
+    /** Shoot date and location, language and voice requirements, recording / editing instructions (lib/production.ts) */
+    details: jsonb().$type<Record<string, string>>().notNull().default({}),
     createdBy: uuid().references(() => users.id, { onDelete: 'set null' }),
     ...timestamps,
   },
@@ -282,7 +314,117 @@ export const tasks = pgTable(
     index().on(t.status, t.completedAt),
     index().on(t.deadline),
     index().on(t.position),
+    index().on(t.projectId, t.workflowStep, t.itemNo),
+    index().on(t.assignedTo, t.deadline),
+    // One task per person per step of an item: assigning the same employee twice can't create a duplicate
+    uniqueIndex('tasks_step_item_assignee_unique')
+      .on(t.projectId, t.workflowStep, sql`coalesce(${t.itemNo}, 1)`, t.assignedTo)
+      .where(sql`${t.workflowStep} IS NOT NULL AND ${t.assignedTo} IS NOT NULL`),
   ]
+);
+
+/**
+ * Client raw data & requirements of a project (brief, references, links, brand guidelines…), added by the BDM and
+ * coordination and shown to every employee working on the project. Removing an item hides it (deletedAt) so the
+ * record of what was shared stays.
+ */
+export const projectRawData = pgTable(
+  'project_raw_data',
+  {
+    id: id(),
+    projectId: uuid().notNull().references(() => projects.id, { onDelete: 'cascade' }),
+    /** RAW_DATA_KINDS in src/lib/production.ts */
+    kind: text().notNull(),
+    title: text().notNull(),
+    description: text(),
+    /** Text content, for requirements and instructions typed in */
+    content: text(),
+    /** Website, social media or Drive link */
+    url: text(),
+    fileId: uuid().references(() => files.id, { onDelete: 'set null' }),
+    uploadedBy: uuid().references(() => users.id, { onDelete: 'set null' }),
+    /** Kept as written, so the record survives the user being renamed or changing role */
+    uploaderName: text(),
+    uploaderRole: text(),
+    deletedAt: ts(),
+    deletedBy: uuid().references(() => users.id, { onDelete: 'set null' }),
+    ...timestamps,
+  },
+  (t) => [index().on(t.projectId, t.createdAt)]
+);
+
+export type SubmissionReviewStatus = 'PENDING' | 'APPROVED' | 'REVISION_REQUESTED';
+
+/**
+ * Every hand-in of a production task, one row per version (script v1, v2…, edited video, recorded audio, shoot
+ * report). Coordination's decision and feedback stay on the version they reviewed, so the whole revision history is
+ * kept. Raw footage is never uploaded: shoots record where it was stored.
+ */
+export const taskSubmissions = pgTable(
+  'task_submissions',
+  {
+    id: id(),
+    taskId: uuid().notNull().references(() => tasks.id, { onDelete: 'cascade' }),
+    projectId: uuid().notNull().references(() => projects.id, { onDelete: 'cascade' }),
+    version: integer().notNull(),
+    /** script | shoot | audio | video */
+    kind: text().notNull(),
+    content: text(),
+    fileIds: uuid().array().notNull().default(sql`'{}'::uuid[]`),
+    externalLink: text(),
+    /** Shoots: local storage reference or folder path of the footage */
+    storagePath: text(),
+    /** Shoots: the employee confirms the footage was handed over */
+    handoverConfirmed: boolean().notNull().default(false),
+    remarks: text(),
+    submittedBy: uuid().references(() => users.id, { onDelete: 'set null' }),
+    submittedAt: ts().notNull().defaultNow(),
+    reviewStatus: text().$type<SubmissionReviewStatus>().notNull().default('PENDING'),
+    reviewedBy: uuid().references(() => users.id, { onDelete: 'set null' }),
+    reviewedAt: ts(),
+    feedback: text(),
+  },
+  (t) => [uniqueIndex().on(t.taskId, t.version), index().on(t.projectId, t.submittedAt), index().on(t.reviewStatus)]
+);
+
+export type AttendanceStatus = 'PRESENT' | 'ABSENT' | 'LEAVE' | 'HALF_DAY';
+
+/**
+ * Daily attendance of an employee: check-in / check-out by the employee, or a status marked by an admin (leave,
+ * absent). Separate from task time tracking: starting a task never marks anyone present.
+ */
+export const attendance = pgTable(
+  'attendance',
+  {
+    id: id(),
+    userId: uuid().notNull().references(() => users.id, { onDelete: 'cascade' }),
+    /** The working day in APP_TIMEZONE */
+    date: date({ mode: 'string' }).notNull(),
+    checkInAt: ts(),
+    checkOutAt: ts(),
+    status: text().$type<AttendanceStatus>().notNull().default('PRESENT'),
+    note: text(),
+    markedBy: uuid().references(() => users.id, { onDelete: 'set null' }),
+    ...timestamps,
+  },
+  (t) => [uniqueIndex().on(t.userId, t.date), index().on(t.date)]
+);
+
+/**
+ * One row per stretch of time a task spent in a status. Written by the `tasks_track_status` database trigger
+ * (migration 0019) on every insert / status change, so every code path is covered. The open period has no endedAt.
+ * Summing IN_PROGRESS periods gives total work time across rounds of changes; REVIEW periods give review + re-reviews.
+ */
+export const taskStatusPeriods = pgTable(
+  'task_status_periods',
+  {
+    id: id(),
+    taskId: uuid().notNull().references(() => tasks.id, { onDelete: 'cascade' }),
+    status: text().$type<TaskStatus>().notNull(),
+    startedAt: ts().notNull().defaultNow(),
+    endedAt: ts(),
+  },
+  (t) => [index().on(t.taskId, t.startedAt)]
 );
 
 export const timeEntries = pgTable(
@@ -855,9 +997,14 @@ export const notifications = pgTable(
     read: boolean().notNull().default(false),
     readAt: ts(),
     metadata: jsonb().$type<Record<string, unknown>>(),
+    /** Same key for the same event: a repeat of it for the same user is dropped instead of notifying twice */
+    dedupeKey: text(),
     ...timestamps,
   },
-  (t) => [index().on(t.userId, t.createdAt.desc())]
+  (t) => [
+    index().on(t.userId, t.createdAt.desc()),
+    uniqueIndex('notifications_user_dedupe_unique').on(t.userId, t.dedupeKey).where(sql`${t.dedupeKey} IS NOT NULL`),
+  ]
 );
 
 export const comments = pgTable(
@@ -890,7 +1037,7 @@ export const activities = pgTable(
     metadata: jsonb().$type<Record<string, unknown>>(),
     createdAt: ts().notNull().defaultNow(),
   },
-  (t) => [index().on(t.projectId, t.createdAt.desc()), index().on(t.actorId)]
+  (t) => [index().on(t.projectId, t.createdAt.desc()), index().on(t.actorId), index().on(t.entityId)]
 );
 
 export const emailLogs = pgTable(
@@ -1365,6 +1512,23 @@ export const tasksRelations = relations(tasks, ({ one }) => ({
   project: one(projects, { fields: [tasks.projectId], references: [projects.id] }),
   assignee: one(users, { fields: [tasks.assignedTo], references: [users.id], relationName: 'taskAssignee' }),
   creator: one(users, { fields: [tasks.createdBy], references: [users.id], relationName: 'taskCreator' }),
+}));
+
+export const taskStatusPeriodsRelations = relations(taskStatusPeriods, ({ one }) => ({
+  task: one(tasks, { fields: [taskStatusPeriods.taskId], references: [tasks.id] }),
+}));
+
+export const projectRawDataRelations = relations(projectRawData, ({ one }) => ({
+  project: one(projects, { fields: [projectRawData.projectId], references: [projects.id] }),
+  file: one(files, { fields: [projectRawData.fileId], references: [files.id] }),
+}));
+
+export const taskSubmissionsRelations = relations(taskSubmissions, ({ one }) => ({
+  task: one(tasks, { fields: [taskSubmissions.taskId], references: [tasks.id] }),
+}));
+
+export const attendanceRelations = relations(attendance, ({ one }) => ({
+  user: one(users, { fields: [attendance.userId], references: [users.id] }),
 }));
 
 export const timeEntriesRelations = relations(timeEntries, ({ one }) => ({
