@@ -4,7 +4,8 @@ import { db } from '../db/index';
 import { activities, clients, leads, projects, projectTeamMembers, quotationItems, quotations, services, tasks, type ProjectWorkflowStep, type WorkflowStatus } from '../db/schema';
 import { authMiddleware, requirePermission, AuthRequest } from '../lib/auth';
 import { HttpError, isUuid, pickColumns, sendError, uuidParam } from '../lib/http';
-import { inMemberProjects, isProjectMember, pick } from '../lib/scopes';
+import { inBdmProjects, inMemberProjects, isProjectMember, pick } from '../lib/scopes';
+import { BDM_ROLE } from '../lib/crm';
 import { toApi } from '../lib/serialize';
 import { emitKanbanUpdated } from '../lib/realtime';
 import { createStepTasks, retitleStepTasks, setStepTasks, syncProjectFromTasks } from '../lib/projectSync';
@@ -62,7 +63,26 @@ async function canViewProject(req: AuthRequest, project: { id: string; clientId:
   const role = req.user!.role;
   if (role === 'CLIENT') return !!req.user!.clientId && project.clientId === req.user!.clientId;
   if (MEMBER_SCOPED_ROLES.includes(role)) return isProjectMember(project.id, req.user!.id);
+  if (role === BDM_ROLE) return isBdmProject(project.id, req.user!.id);
   return true;
+}
+
+async function isBdmProject(projectId: string, userId: string): Promise<boolean> {
+  const [row] = await db
+    .select({ id: projects.id })
+    .from(projects)
+    .where(and(eq(projects.id, projectId), inBdmProjects(projects.id, userId)))
+    .limit(1);
+  return !!row;
+}
+
+/** A BDM changes only their own projects; 404 when the project doesn't exist */
+async function requireEditableProject(req: AuthRequest, projectId: string): Promise<void> {
+  if (req.user!.role !== BDM_ROLE) return;
+  if (!(await isBdmProject(projectId, req.user!.id))) {
+    const [exists] = await db.select({ id: projects.id }).from(projects).where(eq(projects.id, projectId)).limit(1);
+    throw new HttpError(exists ? 403 : 404, exists ? 'Forbidden' : 'Project not found');
+  }
 }
 
 router.get('/', requirePermission('projects', 'read'), async (req: AuthRequest, res) => {
@@ -72,8 +92,11 @@ router.get('/', requirePermission('projects', 'read'), async (req: AuthRequest, 
       where = req.user!.clientId ? eq(projects.clientId, req.user!.clientId) : sql`false`;
     } else if (MEMBER_SCOPED_ROLES.includes(req.user!.role)) {
       where = inMemberProjects(projects.id, req.user!.id);
+    } else if (req.user!.role === BDM_ROLE) {
+      // A BDM sees only their own projects (created by them, their leads' clients, or on the team)
+      where = inBdmProjects(projects.id, req.user!.id);
     }
-    // MANAGEMENT, SUPER_ADMIN, PROJECT_MANAGER, SALES see all projects
+    // MANAGEMENT, SUPER_ADMIN, PROJECT_MANAGER, coordination see all projects
 
     const rows = toApi(
       await db.query.projects.findMany({ where, with: projectRelations, orderBy: [desc(projects.updatedAt)] })
@@ -141,9 +164,10 @@ router.get('/:id', requirePermission('projects', 'read'), async (req: AuthReques
   }
 });
 
-router.patch('/:id', requirePermission('projects', 'update'), async (req, res) => {
+router.patch('/:id', requirePermission('projects', 'update'), async (req: AuthRequest, res) => {
   try {
     const id = req.params.id as string;
+    await requireEditableProject(req, id);
     const updates: Partial<typeof projects.$inferInsert> = pickColumns(projects, req.body, EDITABLE_FIELDS);
     const teamMembers = parseTeamMembers(req.body?.teamMembers);
 
@@ -181,8 +205,9 @@ router.patch('/:id', requirePermission('projects', 'update'), async (req, res) =
   }
 });
 
-router.delete('/:id', requirePermission('projects', 'delete'), async (req, res) => {
+router.delete('/:id', requirePermission('projects', 'delete'), async (req: AuthRequest, res) => {
   try {
+    await requireEditableProject(req, req.params.id as string);
     const [deleted] = await db
       .delete(projects)
       .where(eq(projects.id, req.params.id as string))
@@ -236,8 +261,9 @@ router.get('/:id/activity', requirePermission('projects', 'read'), async (req: A
   }
 });
 
-router.patch('/:id/stage', requirePermission('projects', 'update'), async (req, res) => {
+router.patch('/:id/stage', requirePermission('projects', 'update'), async (req: AuthRequest, res) => {
   try {
+    await requireEditableProject(req, req.params.id as string);
     const { projectStatus } = pickColumns(projects, { projectStatus: req.body?.stage }, ['projectStatus']);
     if (!projectStatus || !['ACTIVE', 'ON_HOLD', 'COMPLETED'].includes(projectStatus)) {
       return res.status(400).json({ message: 'Invalid stage' });
@@ -258,6 +284,7 @@ router.patch('/:id/stage', requirePermission('projects', 'update'), async (req, 
 /** Moves one follow-up step (shoot, video edit, post, ads) to Pending, In progress or Done */
 router.patch('/:id/workflow/:key', requirePermission('projects', 'update'), async (req: AuthRequest, res) => {
   try {
+    await requireEditableProject(req, req.params.id as string);
     const status = req.body?.status as WorkflowStatus;
     if (!WORKFLOW_STATUSES.includes(status)) return res.status(400).json({ message: 'Invalid status' });
     const id = req.params.id as string;
@@ -282,6 +309,7 @@ router.patch('/:id/workflow/:key', requirePermission('projects', 'update'), asyn
 /** Adds or removes follow-up steps on an existing project; steps kept keep their status */
 router.put('/:id/workflow', requirePermission('projects', 'update'), async (req: AuthRequest, res) => {
   try {
+    await requireEditableProject(req, req.params.id as string);
     const id = req.params.id as string;
     const wanted = parseWorkflow(req.body?.steps);
     const [project] = await db
@@ -311,6 +339,7 @@ router.put('/:id/workflow', requirePermission('projects', 'update'), async (req:
  */
 router.put('/:id/items', requirePermission('projects', 'update'), async (req: AuthRequest, res) => {
   try {
+    await requireEditableProject(req, req.params.id as string);
     const id = req.params.id as string;
     const [project] = await db
       .select({ workflow: projects.workflow, itemCount: projects.itemCount, itemLabel: projects.itemLabel, projectType: projects.projectType, endDate: projects.endDate, itemDeadlines: projects.itemDeadlines })

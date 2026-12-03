@@ -5,7 +5,7 @@ import { db } from '../db/index';
 import { clients, files, projects, tasks } from '../db/schema';
 import { authMiddleware, AuthRequest } from '../lib/auth';
 import { optionalDate, optionalId, sendError } from '../lib/http';
-import { inClientProjects, inMemberProjects, pick } from '../lib/scopes';
+import { inClientProjects, inBdmProjects, inMemberProjects, pick } from '../lib/scopes';
 import { toApi } from '../lib/serialize';
 
 const router = Router();
@@ -26,6 +26,7 @@ router.get('/', async (req: AuthRequest, res) => {
     const projectScope = (column: PgColumn): SQL | undefined => {
       if (role === 'CLIENT') return inClientProjects(column, req.user!.clientId);
       if (MEMBER_SCOPED_ROLES.includes(role)) return inMemberProjects(column, req.user!.id);
+      if (role === 'SALES') return inBdmProjects(column, req.user!.id);
       return undefined;
     };
 

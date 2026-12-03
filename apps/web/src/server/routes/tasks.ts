@@ -4,7 +4,7 @@ import { db } from '../db/index';
 import { projects, tasks, users } from '../db/schema';
 import { authMiddleware, requirePermission, requireRole, AuthRequest } from '../lib/auth';
 import { optionalId, pickColumns, sendError, uuidParam } from '../lib/http';
-import { inClientProjects, inCreatedProjects, pick } from '../lib/scopes';
+import { inBdmProjects, inClientProjects, pick } from '../lib/scopes';
 import { toApi } from '../lib/serialize';
 import { emitKanbanUpdated } from '../lib/realtime';
 import { background } from '../lib/background';
@@ -76,7 +76,7 @@ router.get('/', requirePermission('tasks', 'read'), async (req: AuthRequest, res
     } else if (['DEVELOPER', 'DESIGNER', 'TEAM_MEMBER'].includes(role)) {
       conditions.push(eq(tasks.assignedTo, req.user!.id));
     } else if (role === 'SALES') {
-      conditions.push(inCreatedProjects(tasks.projectId, req.user!.id));
+      conditions.push(inBdmProjects(tasks.projectId, req.user!.id));
     }
     // MANAGEMENT, SUPER_ADMIN, PROJECT_MANAGER, MARKETING, ADS_TEAM, SUPPORT see all tasks
 
@@ -120,6 +120,11 @@ router.get('/:id', requirePermission('tasks', 'read'), async (req: AuthRequest, 
     if (!task) return res.status(404).json({ message: 'Task not found' });
     if (req.user?.role === 'CLIENT' && task.project?.clientId !== req.user.clientId) {
       return res.status(403).json({ message: 'Forbidden' });
+    }
+    if (req.user?.role === 'SALES' && task.projectId) {
+      const [own] = await db.select({ id: projects.id }).from(projects)
+        .where(and(eq(projects.id, task.projectId), inBdmProjects(projects.id, req.user.id))).limit(1);
+      if (!own) return res.status(403).json({ message: 'Forbidden' });
     }
     const [timing, history, crew] = await Promise.all([timingForTasks([task.id]), statusHistory(task.id), stepCrew(db, task)]);
     // Production step tasks are assigned per role (videographer + optional artist on a shoot), not to anyone

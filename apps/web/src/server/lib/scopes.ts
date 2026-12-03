@@ -16,6 +16,24 @@ export function inClientProjects(column: PgColumn, clientId: string | undefined)
   return inArray(column, db.select({ id: projects.id }).from(projects).where(eq(projects.clientId, clientId)));
 }
 
+/**
+ * `column IN (a BDM's own projects)`: ones they created, ones whose client is one of their leads, and ones they are
+ * a team member of. The same rule the production module uses (services/production.ts projectAccess).
+ */
+export function inBdmProjects(column: PgColumn, userId: string): SQL {
+  return inArray(
+    column,
+    db
+      .select({ id: projects.id })
+      .from(projects)
+      .where(
+        sql`(${projects.createdBy} = ${userId}
+          OR EXISTS (SELECT 1 FROM leads l WHERE l.client_id = ${projects.clientId} AND l.assigned_to = ${userId})
+          OR EXISTS (SELECT 1 FROM project_team_members m WHERE m.project_id = ${projects.id} AND m.user_id = ${userId}))`
+      )
+  );
+}
+
 /** `column IN (projects the user created)` */
 export function inCreatedProjects(column: PgColumn, userId: string): SQL {
   return inArray(column, db.select({ id: projects.id }).from(projects).where(eq(projects.createdBy, userId)));
