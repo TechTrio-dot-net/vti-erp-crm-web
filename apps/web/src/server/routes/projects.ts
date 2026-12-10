@@ -5,6 +5,11 @@ import { activities, clients, leads, projects, projectTeamMembers, quotationItem
 import { authMiddleware, requirePermission, AuthRequest } from '../lib/auth';
 import { HttpError, isUuid, pickColumns, sendError, uuidParam } from '../lib/http';
 import { inBdmProjects, inMemberProjects, isProjectMember, pick } from '../lib/scopes';
+import { canManageTasks, requireAccessOrMenu, type ScopedRequest } from '../lib/menuAccess';
+
+/** Inside a project only admins, coordination and the client see every task; others see their own */
+const ownTasks = <T extends { assignedTo: string | null }>(req: ScopedRequest, rows: T[]): T[] =>
+  canManageTasks(req.user!.role) || req.user!.role === 'CLIENT' ? rows : rows.filter((t) => t.assignedTo === req.user!.id);
 import { BDM_ROLE } from '../lib/crm';
 import { toApi } from '../lib/serialize';
 import { emitKanbanUpdated } from '../lib/realtime';
@@ -15,7 +20,8 @@ const router = Router();
 router.use(authMiddleware);
 router.param('id', uuidParam);
 
-const MEMBER_SCOPED_ROLES = ['DEVELOPER', 'DESIGNER', 'TEAM_MEMBER', 'MARKETING', 'ADS_TEAM', 'SUPPORT'];
+// The Ads Team runs ads for every project, so it sees them all (its tasks are still only its own)
+const MEMBER_SCOPED_ROLES = ['DEVELOPER', 'DESIGNER', 'TEAM_MEMBER', 'MARKETING', 'SUPPORT'];
 const EDITABLE_FIELDS = ['projectName', 'clientId', 'startDate', 'endDate', 'projectStatus', 'description'] as const;
 const projectRelations = { client: pick.clientName, members: pick.teamMembers, creator: pick.userName } as const;
 
@@ -59,8 +65,22 @@ function findProject(id: string) {
 }
 
 /** Enforces the same visibility rules as the project list for a single project */
-async function canViewProject(req: AuthRequest, project: { id: string; clientId: string }): Promise<boolean> {
+/**
+ * `column IN (projects the user has work on)`: on the team, or a task of theirs. What someone who reaches
+ * Projects through the menu grant only (production staff) sees.
+ */
+function inOwnWorkProjects(column: typeof projects.id, userId: string): SQL {
+  return sql`${column} IN (SELECT m.project_id FROM project_team_members m WHERE m.user_id = ${userId}
+    UNION SELECT t.project_id FROM tasks t WHERE t.assigned_to = ${userId})`;
+}
+
+async function canViewProject(req: ScopedRequest, project: { id: string; clientId: string }): Promise<boolean> {
   const role = req.user!.role;
+  if (req.ownWorkOnly) {
+    const [row] = await db.select({ id: projects.id }).from(projects)
+      .where(and(eq(projects.id, project.id), inOwnWorkProjects(projects.id, req.user!.id))).limit(1);
+    return !!row;
+  }
   if (role === 'CLIENT') return !!req.user!.clientId && project.clientId === req.user!.clientId;
   if (MEMBER_SCOPED_ROLES.includes(role)) return isProjectMember(project.id, req.user!.id);
   if (role === BDM_ROLE) return isBdmProject(project.id, req.user!.id);
@@ -85,10 +105,12 @@ async function requireEditableProject(req: AuthRequest, projectId: string): Prom
   }
 }
 
-router.get('/', requirePermission('projects', 'read'), async (req: AuthRequest, res) => {
+router.get('/', requireAccessOrMenu('projects', 'read', 'nav.projects'), async (req: ScopedRequest, res) => {
   try {
     let where: SQL | undefined;
-    if (req.user!.role === 'CLIENT') {
+    if (req.ownWorkOnly) {
+      where = inOwnWorkProjects(projects.id, req.user!.id);
+    } else if (req.user!.role === 'CLIENT') {
       where = req.user!.clientId ? eq(projects.clientId, req.user!.clientId) : sql`false`;
     } else if (MEMBER_SCOPED_ROLES.includes(req.user!.role)) {
       where = inMemberProjects(projects.id, req.user!.id);
@@ -148,7 +170,7 @@ router.get('/suggestions', requirePermission('projects', 'create'), async (req, 
   }
 });
 
-router.get('/:id', requirePermission('projects', 'read'), async (req: AuthRequest, res) => {
+router.get('/:id', requireAccessOrMenu('projects', 'read', 'nav.projects'), async (req: ScopedRequest, res) => {
   try {
     const project = await db.query.projects.findFirst({
       where: eq(projects.id, req.params.id as string),
@@ -158,7 +180,8 @@ router.get('/:id', requirePermission('projects', 'read'), async (req: AuthReques
     if (!(await canViewProject(req, project))) {
       return res.status(403).json({ message: 'Forbidden' });
     }
-    res.json({ ...toApi(project), tasks: toApi(project.tasks) });
+    const visible = ownTasks(req, project.tasks);
+    res.json({ ...toApi(project), tasks: toApi(visible) });
   } catch (err) {
     sendError(res, err, 'Failed to fetch project');
   }
@@ -220,7 +243,7 @@ router.delete('/:id', requirePermission('projects', 'delete'), async (req: AuthR
   }
 });
 
-router.get('/:id/timeline', requirePermission('projects', 'read'), async (req: AuthRequest, res) => {
+router.get('/:id/timeline', requireAccessOrMenu('projects', 'read', 'nav.projects'), async (req: ScopedRequest, res) => {
   try {
     const project = await db.query.projects.findFirst({
       where: eq(projects.id, req.params.id as string),
@@ -231,13 +254,14 @@ router.get('/:id/timeline', requirePermission('projects', 'read'), async (req: A
     if (!(await canViewProject(req, project))) {
       return res.status(403).json({ message: 'Forbidden' });
     }
-    res.json({ project: { id: project.id, projectName: project.projectName }, tasks: toApi(project.tasks) });
+    const visible = ownTasks(req, project.tasks);
+    res.json({ project: { id: project.id, projectName: project.projectName }, tasks: toApi(visible) });
   } catch (err) {
     sendError(res, err, 'Failed to fetch timeline');
   }
 });
 
-router.get('/:id/activity', requirePermission('projects', 'read'), async (req: AuthRequest, res) => {
+router.get('/:id/activity', requireAccessOrMenu('projects', 'read', 'nav.projects'), async (req: ScopedRequest, res) => {
   try {
     const id = req.params.id as string;
     const [project] = await db
@@ -250,7 +274,8 @@ router.get('/:id/activity', requirePermission('projects', 'read'), async (req: A
       return res.status(403).json({ message: 'Forbidden' });
     }
     const rows = await db.query.activities.findMany({
-      where: eq(activities.projectId, id),
+      // Through the menu grant only: what they did themselves
+      where: req.ownWorkOnly ? and(eq(activities.projectId, id), eq(activities.actorId, req.user!.id)) : eq(activities.projectId, id),
       with: { actor: pick.userName },
       orderBy: [desc(activities.createdAt)],
       limit: 50,

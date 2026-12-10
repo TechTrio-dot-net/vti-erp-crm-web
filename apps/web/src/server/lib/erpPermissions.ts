@@ -7,6 +7,8 @@
  * extend HR access to roles outside that matrix.
  */
 
+import { NAV_PAGES, navSlug } from '../../lib/navPages';
+
 /** slug → [name, module] */
 export const PERMISSIONS: Record<string, [string, string]> = {
   'dashboard.view': ['View quotation dashboard', 'dashboard'],
@@ -57,6 +59,9 @@ export const PERMISSIONS: Record<string, [string, string]> = {
   'business_report.view_own': ['View their own Daily Business Report', 'reports'],
   'leads.quality.update': ['Set lead quality (Hot / Medium / Cold)', 'sales crm'],
   'activity_logs.view': ['View system activity', 'reports'],
+
+  // One "menu" permission per sidebar page that has no permission of its own, grouped by sidebar section.
+  ...Object.fromEntries(NAV_PAGES.map(([href, label, section]): [string, [string, string]] => [navSlug(href), [label, `Menu · ${section}`]])),
 };
 
 export const ALL_PERMISSIONS = Object.keys(PERMISSIONS);

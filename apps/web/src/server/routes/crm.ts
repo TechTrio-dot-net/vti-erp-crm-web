@@ -39,6 +39,7 @@ import { interestedAt, isOpen, leadQuery, startOfTodayLocal } from '../services/
 import { assignLead, assignWaitingLeads, isAssignableBdm, notifyAssignees, transferLeads } from '../services/leadAssignment';
 import { intakeLead } from '../services/leadIntake';
 import { STAGES, logFollowup } from '../services/followups';
+import { syncLeadStatusLater } from '../services/sheetStatusSync';
 
 const router = Router();
 router.use(authMiddleware, requireCrm);
@@ -293,6 +294,7 @@ router.patch('/leads/:id', async (req: AuthRequest, res) => {
     await db.update(leads).set({ ...updates, updatedBy: req.user!.id }).where(eq(leads.id, lead.id));
     const [row] = await leadQuery().where(eq(leads.id, lead.id));
     res.json(row);
+    if ((updates.stage && updates.stage !== lead.stage) || (updates.lostReason !== undefined && updates.lostReason !== lead.lostReason)) syncLeadStatusLater(lead.id);
   } catch (err) {
     sendError(res, err, 'Failed to update lead');
   }

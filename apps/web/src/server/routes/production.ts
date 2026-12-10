@@ -320,8 +320,9 @@ router.get(
   '/tasks/:taskId',
   handle('Failed to load the task', async (req, res) => {
     const viewer = viewerOf(req);
-    const [task] = await db.select().from(tasks).where(eq(tasks.id, req.params.taskId as string)).limit(1);
-    if (!task || !task.workflowStep || !STEP_RULES[task.workflowStep]) throw new HttpError(404, 'Task not found');
+    const [row] = await db.select().from(tasks).where(eq(tasks.id, req.params.taskId as string)).limit(1);
+    if (!row || !row.projectId || !row.workflowStep || !STEP_RULES[row.workflowStep]) throw new HttpError(404, 'Task not found');
+    const task = { ...row, projectId: row.projectId, workflowStep: row.workflowStep };
     if (!canSeeTask(viewer, task)) throw new HttpError(403, 'This task is not assigned to you');
 
     const [project] = await db
@@ -1016,7 +1017,7 @@ router.get(
           .where(and(inArray(attendance.userId, ids), eq(attendance.date, todayLocal())))
       : [];
 
-    const projectIds = [...new Set(withTime.map((t) => t.projectId))];
+    const projectIds = [...new Set(withTime.map((t) => t.projectId))].filter((id): id is string => !!id);
     const projectsSummary = projectIds
       .map((id) => {
         const ts = withTime.filter((t) => t.projectId === id);

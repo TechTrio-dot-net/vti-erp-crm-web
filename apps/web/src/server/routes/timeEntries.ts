@@ -1,7 +1,8 @@
 import { Router, Response } from 'express';
-import { and, desc, eq, getTableColumns, gte, lte, sql, type SQL } from 'drizzle-orm';
+import { and, desc, eq, getTableColumns, gte, inArray, isNull, lte, or, sql, type SQL } from 'drizzle-orm';
 import { db } from '../db/index';
-import { activeTimers, projects, tasks, timeEntries } from '../db/schema';
+import { activeTimers, projects, tasks, taskStatusPeriods, timeEntries } from '../db/schema';
+import { STEP_RULES } from '../../lib/production';
 import { authMiddleware, requireRole, AuthRequest } from '../lib/auth';
 import { HttpError, optionalDate, optionalId, sendError, uuidParam } from '../lib/http';
 import { pick } from '../lib/scopes';
@@ -14,6 +15,62 @@ router.param('userId', uuidParam);
 router.param('projectId', uuidParam);
 
 const TIMER_ROLES = ['SUPER_ADMIN', 'MANAGEMENT', 'PROJECT_MANAGER', 'DEVELOPER', 'DESIGNER', 'MARKETING', 'ADS_TEAM', 'SALES', 'SUPPORT', 'HR', 'TEAM_MEMBER', 'VTI_COORDINATION', 'COORDINATION'] as const;
+/** Who sees everyone's time; everybody else sees only their own */
+const ALL_TIME_ROLES = ['SUPER_ADMIN', 'MANAGEMENT', 'PROJECT_MANAGER', 'VTI_COORDINATION', 'COORDINATION'];
+const PRODUCTION_STEPS = Object.keys(STEP_RULES);
+
+/**
+ * Production steps are timed by the status-period trigger (time In Production), not by the board timer, so
+ * a production employee's Time Tracking shows those sessions as entries: one per stretch In Production on
+ * a task assigned to them. A session still running counts up to now.
+ */
+async function productionSessions(userId: string, query: AuthRequest['query']) {
+  const start = optionalDate(query.startDate, 'startDate');
+  const end = optionalDate(query.endDate, 'endDate');
+  const taskId = optionalId(query.taskId, 'taskId');
+  const projectId = optionalId(query.projectId, 'projectId');
+  const rows = await db
+    .select({
+      id: taskStatusPeriods.id,
+      startTime: taskStatusPeriods.startedAt,
+      endedAt: taskStatusPeriods.endedAt,
+      taskId: tasks.id,
+      title: tasks.title,
+      projectId: projects.id,
+      projectName: projects.projectName,
+    })
+    .from(taskStatusPeriods)
+    .innerJoin(tasks, eq(tasks.id, taskStatusPeriods.taskId))
+    .innerJoin(projects, eq(projects.id, tasks.projectId))
+    .where(
+      and(
+        eq(tasks.assignedTo, userId),
+        inArray(tasks.workflowStep, PRODUCTION_STEPS),
+        eq(taskStatusPeriods.status, 'IN_PROGRESS'),
+        ...(start ? [or(isNull(taskStatusPeriods.endedAt), gte(taskStatusPeriods.endedAt, start))!] : []),
+        ...(end ? [lte(taskStatusPeriods.startedAt, end)] : []),
+        ...(taskId ? [eq(tasks.id, taskId)] : []),
+        ...(projectId ? [eq(projects.id, projectId)] : [])
+      )
+    )
+    .orderBy(desc(taskStatusPeriods.startedAt));
+  const now = Date.now();
+  return rows.map((r) => {
+    const endTime = r.endedAt ?? new Date(now);
+    return {
+      id: `production:${r.id}`,
+      _id: `production:${r.id}`,
+      source: 'production',
+      startTime: r.startTime,
+      endTime,
+      totalMinutes: Math.max(0, Math.round((endTime.getTime() - r.startTime.getTime()) / 60_000)),
+      notes: null,
+      taskId: { id: r.taskId, _id: r.taskId, title: r.title },
+      projectId: { id: r.projectId, _id: r.projectId, projectName: r.projectName },
+    };
+  });
+}
+
 const entryRelations = { user: pick.userName, task: pick.taskTitle, project: pick.projectName } as const;
 
 function requireTimerAccess(req: AuthRequest, res: Response, next: () => void) {
@@ -37,7 +94,7 @@ function findEntry(id: string) {
   return db.query.timeEntries.findFirst({ where: eq(timeEntries.id, id), with: entryRelations });
 }
 
-async function projectOfTask(taskId: unknown): Promise<string> {
+async function projectOfTask(taskId: unknown): Promise<string | null> {
   const id = optionalId(taskId, 'taskId');
   if (!id) throw new HttpError(404, 'Task not found');
   const [task] = await db.select({ projectId: tasks.projectId }).from(tasks).where(eq(tasks.id, id)).limit(1);
@@ -74,7 +131,8 @@ router.get('/active', async (req: AuthRequest, res) => {
 router.get('/', async (req: AuthRequest, res) => {
   try {
     const conditions = startTimeRange(req.query);
-    if (req.user?.role === 'TEAM_MEMBER') conditions.push(eq(timeEntries.userId, req.user!.id));
+    const seesAll = ALL_TIME_ROLES.includes(req.user!.role);
+    if (!seesAll) conditions.push(eq(timeEntries.userId, req.user!.id));
     const userId = optionalId(req.query.userId, 'userId');
     const taskId = optionalId(req.query.taskId, 'taskId');
     const projectId = optionalId(req.query.projectId, 'projectId');
@@ -87,7 +145,12 @@ router.get('/', async (req: AuthRequest, res) => {
       with: entryRelations,
       orderBy: [desc(timeEntries.startTime)],
     });
-    res.json(toApi(rows));
+    const entries = toApi(rows);
+    if (seesAll) return res.json(entries);
+    // Their own list also carries their production sessions, newest first
+    const sessions = await productionSessions(req.user!.id, req.query);
+    const merged = [...entries, ...sessions].sort((a, b) => new Date(String(b.startTime)).getTime() - new Date(String(a.startTime)).getTime());
+    res.json(merged);
   } catch (err) {
     sendError(res, err, 'Failed to fetch time entries');
   }

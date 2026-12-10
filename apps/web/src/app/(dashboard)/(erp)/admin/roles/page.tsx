@@ -15,6 +15,8 @@ import { Checkbox, FormInput } from "@/components/erp/ui/FormInput";
 import { Icon } from "@/components/erp/ui/Icon";
 import { Modal } from "@/components/erp/ui/Modal";
 import { useToast } from "@/components/erp/ui/Toast";
+import { defaultMenuPermissions } from "@/lib/nav";
+import { isNavSlug } from "@/lib/navPages";
 
 interface PermissionGroup {
   module: string;
@@ -26,6 +28,15 @@ interface Draft {
   name: string;
   description: string;
   permissions: string[];
+}
+
+/**
+ * Until menu permissions (nav.*) are saved for a role, its sidebar follows the built-in role rules.
+ * Tick the pages those rules show it, so the boxes match its menu and saving keeps it unchanged.
+ */
+function withMenuDefaults(role: string, permissions: string[]): string[] {
+  if (permissions.some(isNavSlug)) return permissions;
+  return [...permissions, ...defaultMenuPermissions(role, permissions)];
 }
 
 export default function RolesPage() {
@@ -59,7 +70,7 @@ function Roles() {
   const current: Draft =
     draft?.roleId === selected.id
       ? draft
-      : { roleId: selected.id, name: selected.name, description: selected.description ?? "", permissions: selected.permissions ?? [] };
+      : { roleId: selected.id, name: selected.name, description: selected.description ?? "", permissions: withMenuDefaults(selected.slug, selected.permissions ?? []) };
   const isSuperAdmin = selected.slug === "super-admin";
   const edit = (patch: Partial<Draft>) => setDraft({ ...current, ...patch });
 
@@ -226,6 +237,10 @@ function Roles() {
             <p className="text-xs text-neutral-500">
               Allotting a lead-retargeting batch is not listed here: it is reserved for Super Admin and cannot be granted to any
               other role. Every BDM can still call and update the leads already allotted to them.
+            </p>
+            <p className="text-xs text-neutral-500">
+              The “Menu” groups choose which sidebar pages this role sees. They only show or hide links: what each page
+              can load is still decided by the role and the permissions above. Super Admin and Management always see the full menu.
             </p>
           </div>
         </Card>

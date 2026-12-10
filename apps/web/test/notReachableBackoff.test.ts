@@ -76,4 +76,13 @@ describe('Unanswered calls: the follow-up backoff', () => {
     expect(lead).toMatchObject({ stage: 'AWARENESS', closedAt: null });
     expect(lead.nextFollowupAt).toEqual(new Date(afternoon.getTime() + DAY));
   });
+
+  it('drops the old "Not reachable" status when a lost lead is marked lost again with a reason', async () => {
+    await db.update(leads).set({ stage: 'LOST', closedAt: day(0), lostReason: 'Not reachable', statusLabel: 'Not reachable' }).where(eq(leads.id, leadId));
+    await logFollowup(await leadNow(), bdm.userId, { outcome: 'LOST', lostReason: 'Duplicate / invalid' }, { at: day(1) });
+    expect(await leadNow()).toMatchObject({ stage: 'LOST', lostReason: 'Duplicate / invalid', statusLabel: null });
+
+    await logFollowup(await leadNow(), bdm.userId, { outcome: 'NOT_INTERESTED', lostReason: 'Budget' }, { at: day(2) });
+    expect(await leadNow()).toMatchObject({ stage: 'LOST', lostReason: 'Budget', statusLabel: 'Not Interested' });
+  });
 });

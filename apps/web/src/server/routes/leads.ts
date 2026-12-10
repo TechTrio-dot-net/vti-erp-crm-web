@@ -6,6 +6,7 @@ import { authMiddleware, requirePermission, AuthRequest } from '../lib/auth';
 import { HttpError, pickColumns, sendError, uuidParam } from '../lib/http';
 import { pick } from '../lib/scopes';
 import { toApi } from '../lib/serialize';
+import { syncLeadStatusLater } from '../services/sheetStatusSync';
 
 const router = Router();
 router.use(authMiddleware);
@@ -136,6 +137,7 @@ router.patch('/:id', requirePermission('clients', 'update'), async (req, res) =>
       .returning({ id: leads.id });
     if (!updated) return res.status(404).json({ message: 'Lead not found' });
     res.json(await findLead(updated.id));
+    if (updates.stage) syncLeadStatusLater(updated.id);
   } catch (err) {
     sendError(res, err, 'Failed to update lead');
   }
@@ -184,6 +186,7 @@ router.post('/:id/convert', requirePermission('clients', 'create'), async (req, 
 
     const [client] = await db.select().from(clients).where(eq(clients.id, result)).limit(1);
     res.status(201).json({ lead: await findLead(id), client: toApi(client) });
+    syncLeadStatusLater(id);
   } catch (err) {
     sendError(res, err, 'Failed to convert lead');
   }

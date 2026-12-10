@@ -173,5 +173,5 @@ export async function syncProjectFromTasks(projectId: string | null | undefined,
 /** Project of a task, for syncing after the task changes */
 export async function projectOfTask(taskId: string): Promise<string | undefined> {
   const [row] = await db.select({ projectId: tasks.projectId }).from(tasks).where(eq(tasks.id, taskId)).limit(1);
-  return row?.projectId;
+  return row?.projectId ?? undefined;
 }

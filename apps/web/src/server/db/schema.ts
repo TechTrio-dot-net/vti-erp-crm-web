@@ -277,7 +277,8 @@ export const tasks = pgTable(
   'tasks',
   {
     id: id(),
-    projectId: uuid().notNull().references(() => projects.id, { onDelete: 'cascade' }),
+    /** Null on a manual task that belongs to no project (a personal to-do, or one an admin hands out) */
+    projectId: uuid().references(() => projects.id, { onDelete: 'cascade' }),
     title: text().notNull(),
     description: text(),
     assignedTo: uuid().references(() => users.id, { onDelete: 'set null' }),
@@ -433,7 +434,7 @@ export const timeEntries = pgTable(
     id: id(),
     userId: uuid().references(() => users.id, { onDelete: 'set null' }),
     taskId: uuid().references(() => tasks.id, { onDelete: 'set null' }),
-    projectId: uuid().notNull().references(() => projects.id, { onDelete: 'cascade' }),
+    projectId: uuid().references(() => projects.id, { onDelete: 'cascade' }), // null for a manual task with no project
     startTime: ts().notNull(),
     endTime: ts().notNull(),
     totalMinutes: integer().notNull(),
@@ -446,7 +447,7 @@ export const timeEntries = pgTable(
 export const activeTimers = pgTable('active_timers', {
   userId: uuid().primaryKey().references(() => users.id, { onDelete: 'cascade' }),
   taskId: uuid().notNull().references(() => tasks.id, { onDelete: 'cascade' }),
-  projectId: uuid().notNull().references(() => projects.id, { onDelete: 'cascade' }),
+  projectId: uuid().references(() => projects.id, { onDelete: 'cascade' }), // null for a manual task with no project
   startTime: ts().notNull(),
 });
 

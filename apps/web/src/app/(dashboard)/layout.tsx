@@ -6,9 +6,8 @@ import Link from "next/link";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useAuthStore } from "@/store/auth";
 import { BrandMark } from "@/components/BrandLogo";
-import { canAccessNav } from "@/lib/permissions";
-import { COORDINATION_ROLES, CRM_ADMIN_ROLES, CRM_ROLES, HR_ROLES } from "@/lib/crm";
-import { PRODUCTION_MONITOR_ROLES, PRODUCTION_ROLES, PRODUCTION_SUPER_ROLES } from "@/lib/production";
+import { CRM_ROLES } from "@/lib/crm";
+import { hasMenuSettings, visibleGroups, type Permission } from "@/lib/nav";
 import { api } from "@/lib/api";
 import { useRealtime, type LiveNotification } from "@/lib/realtime";
 import { useMe } from "@/lib/erp/me";
@@ -17,124 +16,7 @@ import { LeadDrawer } from "@/components/crm/LeadDrawer";
 import { AddInquiryDialog } from "@/components/crm/AddInquiryDialog";
 import { ReorderReminderDialog } from "@/components/crm/ReorderReminderDialog";
 import { Button } from "@/components/ui/button";
-import {
-  LayoutDashboard, BarChart3, Users, Bell, Target, Building2,
-  FolderKanban, CheckSquare, Clock, Calendar, TrendingUp,
-  Megaphone, UserCog, LogOut, Search, Menu, X,
-  ChevronDown, Headset, ShieldCheck, Database, Briefcase, Settings2, Table2,
-  FileSignature, IndianRupee, Layers, Mic, Star, Tag, Globe, Film, Timer,
-  Shield, SlidersHorizontal, Activity, KeyRound, PieChart, Sparkles, Clapperboard, ListTodo, CalendarCheck,
-} from "lucide-react";
-
-type Permission = string | string[];
-type NavItem = { href: string; label: string; icon?: React.ComponentType<{ className?: string }>; roles?: string[]; permission?: Permission };
-type NavGroup = { section: string; icon: React.ComponentType<{ className?: string }>; roles?: string[]; items: NavItem[] };
-
-/** Coordination sees only some CRM pages, all under CRM; the rest stay with the CRM roles */
-const CRM_AND_COORDINATION = [...CRM_ROLES, ...COORDINATION_ROLES];
-
-const NAV: NavGroup[] = [
-  { section: "Overview", icon: LayoutDashboard, items: [
-    // Coordination's own dashboard, in place of the main one
-    { href: "/coordination",  label: "Dashboard",     icon: LayoutDashboard, roles: COORDINATION_ROLES },
-    { href: "/dashboard",     label: "Dashboard",     icon: LayoutDashboard },
-    { href: "/assistant",     label: "AI Assistant",  icon: Sparkles, roles: ["SUPER_ADMIN"] },
-    { href: "/reports",       label: "Reports",       icon: BarChart3 },
-    { href: "/team",          label: "Team Workload", icon: Users },
-    { href: "/search",        label: "Search",        icon: Search },
-    { href: "/notifications", label: "Notifications", icon: Bell },
-  ]},
-  // Production workflow: employees' own tasks, coordination's control room, admins' overview and attendance
-  { section: "Production", icon: Clapperboard, items: [
-    { href: "/production",            label: "My Tasks",            icon: ListTodo,      roles: [...PRODUCTION_ROLES] },
-    { href: "/production/manage",     label: "Production Control",  icon: Clapperboard,  roles: [...COORDINATION_ROLES, ...PRODUCTION_SUPER_ROLES] },
-    { href: "/production/admin",      label: "Production Overview", icon: BarChart3,     roles: [...COORDINATION_ROLES, ...PRODUCTION_SUPER_ROLES, ...PRODUCTION_MONITOR_ROLES] },
-    { href: "/production/attendance", label: "Attendance",          icon: CalendarCheck, roles: [...COORDINATION_ROLES, ...PRODUCTION_SUPER_ROLES, ...PRODUCTION_MONITOR_ROLES, "HR", "VTI_HR"] },
-  ]},
-  { section: "Quotations", icon: FileSignature, items: [
-    { href: "/quotation-dashboard", label: "Quotation Dashboard", icon: PieChart,      permission: "dashboard.view" },
-    { href: "/quotations",          label: "Quotations",          icon: FileSignature, permission: ["quotations.view", "quotations.view_all"] },
-    { href: "/payments",            label: "Payments",            icon: IndianRupee,   permission: "payments.record" },
-    // Admins see the company, BDMs their own figures (Super Admin / Management hold both implicitly)
-    { href: "/business-report",     label: "Daily Business Report", icon: BarChart3,   permission: ["business_report.view_all", "business_report.view_own"] },
-  ]},
-  { section: "CRM", icon: Headset, roles: CRM_AND_COORDINATION, items: [
-    { href: "/crm",                     label: "Dashboard",                 roles: CRM_ROLES },
-    { href: "/crm/leads",               label: "My Leads",                  roles: CRM_ROLES },
-    { href: "/crm/retargeting",         label: "Lead Retargeting",          roles: CRM_ROLES },
-    { href: "/crm/reorders",            label: "Re-order Calls",            roles: [...CRM_ADMIN_ROLES, "SALES"] },
-    { href: "/crm/calls",               label: "Call Log",                  roles: CRM_ROLES },
-    { href: "/crm/leaderboard",         label: "Leader Dashboard",          roles: CRM_ROLES },
-    { href: "/crm/followups-datewise",  label: "Followup Date Wise Report", roles: CRM_ROLES },
-    { href: "/crm/followups",           label: "Followup Report",           roles: CRM_ROLES },
-    { href: "/crm/followup-pivot",      label: "Followup Pivot Report",     roles: CRM_ROLES },
-    { href: "/crm/closed",              label: "Closed Lead Report" },
-    { href: "/crm/transfer",            label: "Lead Transfer & Leave",     roles: CRM_ADMIN_ROLES, permission: "crm.transfer" },
-    { href: "/crm/filter",              label: "Lead Filter",               roles: CRM_ROLES },
-    { href: "/crm/bdm-time",            label: "BDM Time Analysis" },
-    // CRM admin reports coordination may read; admins find them under CRM Admin
-    { href: "/crm-admin/lost",          label: "Lost Leads Report",         roles: [...COORDINATION_ROLES, "SALES"] },
-    { href: "/crm-admin/targets",       label: "Weekly Target Summary",     roles: COORDINATION_ROLES },
-  ]},
-  { section: "CRM Admin", icon: ShieldCheck, roles: CRM_ADMIN_ROLES, items: [
-    { href: "/crm-admin/client-leisure", label: "Client Leisure",                 roles: CRM_ADMIN_ROLES },
-    { href: "/crm-admin/lead-summary",   label: "Lead Weekly Summary",            roles: CRM_ADMIN_ROLES },
-    { href: "/crm-admin/source-summary", label: "Source Weekly Summary",          roles: CRM_ADMIN_ROLES },
-    { href: "/crm-admin/lost",           label: "Lost Leads Report" },
-    { href: "/crm-admin/lost-analysis",  label: "Lost Leads Analysis",            roles: CRM_ADMIN_ROLES },
-    { href: "/crm-admin/actual-vs-fb",   label: "Actual Leads Vs FB Leads",       roles: CRM_ADMIN_ROLES },
-    { href: "/crm-admin/integrations",   label: "Google Sheet & Meta",            roles: CRM_ADMIN_ROLES },
-    { href: "/crm-admin/communication",  label: "Communication & Calls",          roles: CRM_ADMIN_ROLES },
-    { href: "/crm-admin/imports",        label: "Real Time Lead Data",            roles: CRM_ADMIN_ROLES },
-    { href: "/crm-admin/verify",         label: "Verify Data (Lead)",             roles: CRM_ADMIN_ROLES },
-    { href: "/crm-admin/bdm-status",     label: "BDM & Status Data",              roles: CRM_ADMIN_ROLES },
-    { href: "/crm-admin/targets",        label: "Weekly Target Summary" },
-    { href: "/crm-admin/whatsapp",       label: "WhatsApp Message Log",           roles: CRM_ADMIN_ROLES },
-    { href: "/crm-admin/old-crm",        label: "Old CRM Archive",                roles: CRM_ADMIN_ROLES },
-    { href: "/crm-admin/campaigns",      label: "Campaign Lead - BDM Adjustment", roles: CRM_ADMIN_ROLES, permission: "crm.campaigns.manage" },
-  ]},
-  { section: "Masters", icon: Database, roles: CRM_ADMIN_ROLES, items: [
-    { href: "/masters/bdm",      label: "BDM Master", roles: CRM_ADMIN_ROLES, permission: "masters.bdm" },
-  ]},
-  { section: "Catalog & Pricing", icon: Layers, items: [
-    { href: "/catalog/services",      label: "Services",      icon: Layers, permission: "services.manage" },
-    { href: "/catalog/artists",       label: "Artists",       icon: Mic,    permission: "artists.manage" },
-    { href: "/catalog/performers",    label: "Performers",    icon: Star,   permission: "artists.manage" },
-    { href: "/catalog/pricing-rules", label: "Pricing Rules", icon: Tag,    permission: "pricing.manage" },
-    { href: "/catalog/languages",     label: "Languages",     icon: Globe,  permission: "languages.manage" },
-    { href: "/catalog/video-types",   label: "Video Types",   icon: Film,   permission: "video_types.manage" },
-    { href: "/catalog/durations",     label: "Durations",     icon: Timer,  permission: "durations.manage" },
-  ]},
-  { section: "Sales", icon: Target, items: [
-    { href: "/clients", label: "Clients",       icon: Building2 },
-  ]},
-  { section: "Product", icon: FolderKanban, items: [
-    { href: "/projects",      label: "Projects",      icon: FolderKanban },
-    { href: "/tasks",         label: "Tasks",         icon: CheckSquare },
-    { href: "/time-tracking", label: "Time Tracking", icon: Clock },
-  ]},
-  { section: "Marketing", icon: Megaphone, items: [
-    { href: "/content-calendar", label: "Content Calendar", icon: Calendar },
-    { href: "/ads",              label: "Ads Tracking",     icon: TrendingUp },
-    { href: "/marketing",        label: "Marketing",        icon: Megaphone },
-  ]},
-  { section: "HR Department", icon: Briefcase, items: [
-    { href: "/hr/divisions",    label: "Division",         roles: HR_ROLES },
-    { href: "/hr/departments",  label: "Department",       roles: HR_ROLES, permission: "departments.manage" },
-    { href: "/hr/designations", label: "Designation",      roles: HR_ROLES, permission: "designations.manage" },
-    { href: "/hr/employees",    label: "Employee Details", roles: HR_ROLES, permission: "employees.view" },
-    { href: "/hr/salaries",     label: "Monthly Salary",   roles: HR_ROLES },
-  ]},
-  { section: "Configuration", icon: Settings2, items: [
-    { href: "/config/categories",     label: "Main Category Master", roles: CRM_ADMIN_ROLES },
-    { href: "/config/sub-categories", label: "Sub Category Master",  roles: CRM_ADMIN_ROLES },
-    { href: "/config/download-db",    label: "Download DB",          roles: CRM_ADMIN_ROLES },
-    { href: "/users",                 label: "User Master",          icon: UserCog },
-    { href: "/admin/roles",           label: "Roles & Permissions",  icon: Shield,            permission: "roles.manage" },
-    { href: "/admin/settings",        label: "Company Settings",     icon: SlidersHorizontal, permission: ["settings.company", "settings.quotation"] },
-    { href: "/admin/activity-logs",   label: "Activity Log",         icon: Activity,          permission: "activity_logs.view" },
-  ]},
-];
+import { Bell, ChevronDown, FileSignature, KeyRound, LogOut, Menu, Table2, X } from "lucide-react";
 
 const ROLE_BADGE: Record<string, string> = {
   SUPER_ADMIN:     "bg-primary text-primary-foreground",
@@ -166,33 +48,16 @@ const isActive = (pathname: string, href: string) =>
   pathname === href || (href !== "/crm" && href !== "/production" && pathname.startsWith(href + "/")) ||
   (href === "/production" && pathname.startsWith("/production/tasks/"));
 
-/**
- * An item with `roles` or `permission` shows when the user's role is listed or their role grants the
- * permission (Admin → Roles & Permissions); other items follow the role matrix in lib/permissions.
- */
-function visibleGroups(role: string, can: (permission: Permission) => boolean): NavGroup[] {
-  const itemVisible = (i: NavItem, groupRoles?: string[]) => {
-    if (i.roles || i.permission) return (!!i.roles && i.roles.includes(role)) || (!!i.permission && can(i.permission));
-    return groupRoles ? true : canAccessNav(i.href, role);
-  };
-  const inSection = (g: NavGroup) => !g.roles || g.roles.includes(role);
-  return NAV.map((g) => ({
-    ...g,
-    // Outside the section's roles only its permission-granted items show, so a grant in
-    // Roles & Permissions is enough to reach a page without also widening the section's roles.
-    items: g.items.filter((i) => itemVisible(i, g.roles) && (inSection(g) || !!i.permission)),
-  })).filter((g) => g.items.length > 0);
-}
-
-function Sidebar({ role, can, pathname, unreadCount, onSignOut, onClose }: {
+function Sidebar({ role, can, menuSettings, pathname, unreadCount, onSignOut, onClose }: {
   role: string;
   can: (permission: Permission) => boolean;
+  menuSettings: boolean;
   pathname: string;
   unreadCount: number;
   onSignOut: () => void;
   onClose?: () => void;
 }) {
-  const groups = visibleGroups(role, can);
+  const groups = visibleGroups(role, can, menuSettings);
   const [openGroups, setOpenGroups] = useState<Set<string>>(() => {
     const active = groups.find((g) => g.items.some((i) => isActive(pathname, i.href)));
     return new Set(["Overview", active?.section].filter(Boolean) as string[]);
@@ -311,6 +176,8 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
   const roleLabel = user.role === "SALES" ? "BDM" : (me.user?.role?.name ?? user.role.replace(/_/g, " "));
   const signOut = () => { logout(); queryClient.clear(); router.push("/login"); };
   const isCrm = CRM_ROLES.includes(user.role);
+  // Menu ticked in Roles & Permissions, once it has been saved for this role
+  const menuSettings = hasMenuSettings(user.role, me.user?.permissions);
   // Everywhere except the form itself
   const showCreateQuotation = me.can("quotations.create") && !pathname.startsWith("/quotations/new");
 
@@ -354,7 +221,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
         style={{ background: "var(--sb-bg)", borderRight: "1px solid var(--sb-border)" }}
       >
         {brand}
-        <Sidebar key={user.role} role={user.role} can={me.can} pathname={pathname} unreadCount={unreadCount} onSignOut={signOut} />
+        <Sidebar key={user.role} role={user.role} can={me.can} menuSettings={menuSettings} pathname={pathname} unreadCount={unreadCount} onSignOut={signOut} />
       </aside>
 
       {/* Mobile sidebar */}
@@ -366,7 +233,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
             style={{ background: "var(--sb-bg)", borderRight: "1px solid var(--sb-border)" }}
           >
             {brand}
-            <Sidebar role={user.role} can={me.can} pathname={pathname} unreadCount={unreadCount} onSignOut={signOut} onClose={() => setSidebarOpen(false)} />
+            <Sidebar role={user.role} can={me.can} menuSettings={menuSettings} pathname={pathname} unreadCount={unreadCount} onSignOut={signOut} onClose={() => setSidebarOpen(false)} />
           </aside>
         </div>
       )}

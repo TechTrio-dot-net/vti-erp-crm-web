@@ -71,7 +71,7 @@ export function parseSheetUrl(sheetUrl: string): { spreadsheetId: string; gid?: 
   return { spreadsheetId, gid };
 }
 
-function hasServiceAccount() {
+export function hasServiceAccount() {
   return !!(process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL && process.env.GOOGLE_PRIVATE_KEY);
 }
 
@@ -95,7 +95,8 @@ async function serviceAccountToken(): Promise<string> {
   const encode = (obj: object) => Buffer.from(JSON.stringify(obj)).toString('base64url');
   const unsigned = `${encode({ alg: 'RS256', typ: 'JWT' })}.${encode({
     iss: process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL,
-    scope: 'https://www.googleapis.com/auth/spreadsheets.readonly',
+    // Read and write: lead imports read the sheet, and a BDM's status change is written back to its row
+    scope: 'https://www.googleapis.com/auth/spreadsheets',
     aud: 'https://oauth2.googleapis.com/token',
     iat: now,
     exp: now + 3600,
@@ -160,4 +161,50 @@ function toObjects(table: string[][]): Record<string, string>[] {
   if (table.length < 2) return [];
   const headers = table[0].map((h) => h.trim());
   return table.slice(1).map((cells) => Object.fromEntries(headers.map((h, i) => [h || `column_${i + 1}`, (cells[i] ?? '').trim()])));
+}
+
+// ─── Writing back (service account only) ───────────────────────────────────────────────────────────────
+
+/** A tab's cells as the API returns them, with the sheet row number of the first one (1-based) */
+export async function readTabValues(spreadsheetId: string, tabTitle: string): Promise<{ values: string[][]; firstRow: number }> {
+  const res = await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(quoteTab(tabTitle))}`, {
+    headers: { Authorization: `Bearer ${await serviceAccountToken()}` },
+    signal: AbortSignal.timeout(30_000),
+  });
+  const data = (await res.json()) as { range?: string; values?: string[][]; error?: { message: string } };
+  if (!res.ok) throw new Error(`Google Sheets: ${data.error?.message ?? res.status}`);
+  // "'Leads'!A1:Z200" → 1
+  const firstRow = Number(data.range?.match(/![A-Z]+(\d+)/)?.[1] ?? 1);
+  return { values: data.values ?? [], firstRow };
+}
+
+/** Writes values into cells, e.g. { "'Leads'!K5": "Interested" }, in one request */
+export async function writeCells(spreadsheetId: string, cells: Record<string, string>): Promise<void> {
+  const data = Object.entries(cells).map(([range, value]) => ({ range, values: [[value]] }));
+  if (!data.length) return;
+  const res = await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values:batchUpdate`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${await serviceAccountToken()}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ valueInputOption: 'RAW', data }),
+    signal: AbortSignal.timeout(30_000),
+  });
+  if (!res.ok) {
+    const info = (await res.json().catch(() => ({}))) as { error?: { message: string } };
+    throw new Error(`Google Sheets: ${info.error?.message ?? res.status}`);
+  }
+}
+
+/** 'My tab' → "'My tab'" (quotes doubled), the form A1 ranges need */
+export const quoteTab = (title: string) => `'${title.replace(/'/g, "''")}'`;
+
+/** 0 → A, 25 → Z, 26 → AA */
+export function columnLetter(index: number): string {
+  let n = index + 1;
+  let out = '';
+  while (n > 0) {
+    const r = (n - 1) % 26;
+    out = String.fromCharCode(65 + r) + out;
+    n = Math.floor((n - 1) / 26);
+  }
+  return out;
 }

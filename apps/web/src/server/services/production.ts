@@ -206,17 +206,24 @@ export const taskLink = (taskId: string) => `/production/tasks/${taskId}`;
 
 // ─── Reading ─────────────────────────────────────────────────────────────────────────────────────────────────────
 
-export type TaskRow = typeof tasks.$inferSelect;
+/** A production task: always part of a project (manual tasks may have none, but are never production steps) */
+export type TaskRow = typeof tasks.$inferSelect & { projectId: string };
+
+/** Narrows a loaded task to a production task, refusing manual ones */
+export function productionTask<T extends { projectId: string | null; workflowStep: string | null }>(task: T): T & { projectId: string } {
+  if (!task.projectId || !isProductionStep(task.workflowStep)) throw new HttpError(400, 'This task is not a production task');
+  return task as T & { projectId: string };
+}
 
 async function lockTask(tx: Tx, taskId: string): Promise<TaskRow> {
   const [task] = await tx.select().from(tasks).where(eq(tasks.id, taskId)).for('update').limit(1);
   if (!task) throw new HttpError(404, 'Task not found');
-  if (!isProductionStep(task.workflowStep)) throw new HttpError(400, 'This task is not a production task');
-  return task;
+  return productionTask(task);
 }
 
 /** The project's tasks of earlier steps for the same item, to tell whether a task may start */
-async function earlierStepsDone(conn: Conn, task: Pick<TaskRow, 'projectId' | 'workflowStep' | 'itemNo'>): Promise<boolean> {
+async function earlierStepsDone(conn: Conn, task: { projectId: string | null; workflowStep: string | null; itemNo: number | null }): Promise<boolean> {
+  if (!task.projectId) return true;
   const [project] = await conn.select({ workflow: projects.workflow }).from(projects).where(eq(projects.id, task.projectId)).limit(1);
   const order = orderSteps(project?.workflow ?? []).map((s) => s.key);
   const before = order.slice(0, Math.max(0, order.indexOf(task.workflowStep ?? '')));
@@ -486,9 +493,9 @@ export async function assignStep(viewer: Viewer, projectId: string, input: Assig
 /** Moves a task to another employee of a suitable role; its history and submissions stay with the task */
 export async function reassignTask(viewer: Viewer, taskId: string, input: { assignedTo: string; remarks?: unknown }): Promise<void> {
   requireManager(viewer);
-  const [task] = await db.select().from(tasks).where(eq(tasks.id, taskId)).limit(1);
-  if (!task) throw new HttpError(404, 'Task not found');
-  if (!isProductionStep(task.workflowStep)) throw new HttpError(400, 'This task is not a production task');
+  const [row] = await db.select().from(tasks).where(eq(tasks.id, taskId)).limit(1);
+  if (!row) throw new HttpError(404, 'Task not found');
+  const task = productionTask(row);
   if (task.status === 'COMPLETED') throw new HttpError(400, 'A completed task cannot be reassigned');
   if (!isUuid(input.assignedTo)) throw new HttpError(400, 'Choose an employee');
   if (task.assignedTo === input.assignedTo) throw new HttpError(400, 'The task is already with this employee');
@@ -550,9 +557,9 @@ export async function reassignTask(viewer: Viewer, taskId: string, input: { assi
 }
 
 /** The tasks of one step and item: the step's main task (videographer, editor…) and any extra-role tasks (artists) */
-export async function stepCrew(conn: Conn, task: Pick<TaskRow, 'projectId' | 'workflowStep' | 'itemNo'>) {
+export async function stepCrew(conn: Conn, task: { projectId: string | null; workflowStep: string | null; itemNo: number | null }) {
   const rule = STEP_RULES[task.workflowStep ?? ''];
-  if (!rule) return null;
+  if (!rule || !task.projectId) return null;
   const rows = await conn
     .select({ id: tasks.id, title: tasks.title, status: tasks.status, productionRole: tasks.productionRole, assignedTo: tasks.assignedTo, assigneeName: users.name })
     .from(tasks)
@@ -578,9 +585,9 @@ export interface CrewInput {
  */
 export async function setTaskCrew(viewer: Viewer, taskId: string, input: CrewInput): Promise<void> {
   requireManager(viewer);
-  const [task] = await db.select().from(tasks).where(eq(tasks.id, taskId)).limit(1);
-  if (!task) throw new HttpError(404, 'Task not found');
-  if (!isProductionStep(task.workflowStep)) throw new HttpError(400, 'This task is not a production task');
+  const [row] = await db.select().from(tasks).where(eq(tasks.id, taskId)).limit(1);
+  if (!row) throw new HttpError(404, 'Task not found');
+  const task = productionTask(row);
   const crew = (await stepCrew(db, task))!;
   const step = task.workflowStep!;
   const itemNos = [task.itemNo ?? 1];
@@ -712,8 +719,9 @@ export async function setItemDeadlines(viewer: Viewer, projectId: string, input:
 /** Deadline, priority, instructions and details of a production task */
 export async function updateTask(viewer: Viewer, taskId: string, body: Record<string, unknown>): Promise<void> {
   requireManager(viewer);
-  const [task] = await db.select().from(tasks).where(eq(tasks.id, taskId)).limit(1);
-  if (!task) throw new HttpError(404, 'Task not found');
+  const [row] = await db.select().from(tasks).where(eq(tasks.id, taskId)).limit(1);
+  if (!row) throw new HttpError(404, 'Task not found');
+  const task = productionTask(row);
   const priority = parsePriority(body.priority);
   const deadline = parseDeadline(body.deadline);
   const details = parseDetails(body.details);
@@ -882,8 +890,9 @@ export async function submitTask(viewer: Viewer, taskId: string, input: SubmitIn
 export async function reportNote(viewer: Viewer, taskId: string, input: { note?: unknown; blocker?: unknown }): Promise<void> {
   const note = clean(input.note, 2000);
   if (!note) throw new HttpError(400, 'Write the remark');
-  const [task] = await db.select().from(tasks).where(eq(tasks.id, taskId)).limit(1);
-  if (!task) throw new HttpError(404, 'Task not found');
+  const [row] = await db.select().from(tasks).where(eq(tasks.id, taskId)).limit(1);
+  if (!row) throw new HttpError(404, 'Task not found');
+  const task = productionTask(row);
   if (task.assignedTo !== viewer.id && !canManageProduction(viewer.role)) throw new HttpError(403, 'This task is not assigned to you');
   const actor = await actorInfo(db, viewer.id);
   const blocker = input.blocker === true;

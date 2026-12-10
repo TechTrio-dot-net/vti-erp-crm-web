@@ -52,7 +52,10 @@ describe('BDMs see only their own projects', () => {
     const { body } = await as(bdm).get('/api/tasks').expect(200);
     const items = (Array.isArray(body) ? body : body.items ?? body.tasks ?? []) as { projectId: string }[];
     expect(items.some((t) => t.projectId === theirs)).toBe(false);
-    const theirTask = (await as(otherBdm).get(`/api/projects/${theirs}`).expect(200)).body.tasks[0];
+    const theirTask = (await as(coordinator).get(`/api/projects/${theirs}`).expect(200)).body.tasks[0];
     await as(bdm).get(`/api/tasks/${theirTask.id}`).expect(403);
+    // Tasks are each person's own: not even the BDM who owns the project sees one that isn't assigned to them
+    expect((await as(otherBdm).get(`/api/projects/${theirs}`).expect(200)).body.tasks).toEqual([]);
+    await as(otherBdm).get(`/api/tasks/${theirTask.id}`).expect(403);
   });
 });

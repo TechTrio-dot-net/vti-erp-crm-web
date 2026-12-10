@@ -38,6 +38,8 @@ type TaskDetail = Task & {
     main: CrewSlot;
     extras: CrewSlot[];
   } | null;
+  /** False when the board is reached through the menu grant only: just the status of your own task moves */
+  canEdit?: boolean;
 };
 type CrewSlot = { role: string; label: string; taskId: string | null; status: string | null; assignedTo: string | null; assigneeName: string | null };
 type DirectoryUser = { id: string; name: string; role?: string };
@@ -69,7 +71,20 @@ function peopleFor(users: DirectoryUser[], slot: CrewSlot) {
 }
 
 // Mirrors the API permission matrix: tasks "full" may delete
-const CAN_DELETE_TASKS = ["SUPER_ADMIN", "MANAGEMENT", "PROJECT_MANAGER", "MARKETING", "ADS_TEAM"];
+/**
+ * Admins and coordination see every task and create, assign and delete them (TASK_MANAGER_ROLES in
+ * server/lib/menuAccess.ts); everyone else sees and moves only the tasks assigned to them.
+ */
+const TASK_MANAGERS = ["SUPER_ADMIN", "MANAGEMENT", "ADMIN", "VTI_ADMIN", "PROJECT_MANAGER", "VTI_COORDINATION", "COORDINATION"];
+/** "VIDEO_EDITOR" → "Video Editor"; a few roles go by another name in the team */
+const ROLE_NAMES: Record<string, string> = { SALES: "Sales (BDM)", VTI_COORDINATION: "Coordination", VTI_ADMIN: "Admin", ADS_TEAM: "Ads Team", HR: "HR" };
+function roleLabel(role: string): string {
+  return ROLE_NAMES[role] ?? role.toLowerCase().split("_").map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(" ");
+}
+
+/** Who gives tasks to other people; everyone can add tasks for themselves */
+const CAN_ASSIGN_TASKS = TASK_MANAGERS;
+const CAN_DELETE_TASKS = TASK_MANAGERS;
 const fieldCls = "w-full h-9 rounded-lg border border-input bg-background px-3 text-sm focus:outline-none focus:ring-2 focus:ring-ring";
 
 /** Isolated so the once-per-interval tick re-renders only this text, not the whole board */
@@ -102,6 +117,7 @@ function TaskDetailDialog({ open, loading, task, fetchedAt, users, onClose }: {
     deadline: task?.deadline ? task.deadline.slice(0, 10) : "",
   }));
   const production = task?.production ?? null;
+  const readOnly = task?.canEdit === false;
   const [crewMain, setCrewMain] = useState(production?.main.assignedTo ?? "");
   const [crewExtras, setCrewExtras] = useState<Record<string, string>>(() =>
     Object.fromEntries((production?.extras ?? []).map((e) => [e.role, e.assignedTo ?? ""]))
@@ -111,6 +127,7 @@ function TaskDetailDialog({ open, loading, task, fetchedAt, users, onClose }: {
     queryClient.invalidateQueries({ queryKey: ["tasks"] });
     queryClient.invalidateQueries({ queryKey: ["task"] });
     queryClient.invalidateQueries({ queryKey: ["dashboard-me"] });
+    queryClient.invalidateQueries({ queryKey: ["production"] });
   };
 
   const saveMutation = useMutation({
@@ -152,6 +169,7 @@ function TaskDetailDialog({ open, loading, task, fetchedAt, users, onClose }: {
             className="space-y-4 pt-1"
             onSubmit={(e) => {
               e.preventDefault();
+              if (readOnly) { saveMutation.mutate({ status: form.status }); return; }
               if (!form.title.trim()) { toast.error("Title is required"); return; }
               saveMutation.mutate({
                 title: form.title.trim(),
@@ -174,6 +192,9 @@ function TaskDetailDialog({ open, loading, task, fetchedAt, users, onClose }: {
             {task.approvalStatus === "REJECTED" && task.rejectionReason && (
               <p className="text-sm bg-red-50 border border-red-200 text-red-700 rounded-lg px-3 py-2">Client feedback: {task.rejectionReason}</p>
             )}
+            {readOnly ? (
+              <OwnTaskSummary task={task} status={form.status} onStatus={(status) => setForm((f) => ({ ...f, status }))} />
+            ) : (<>
             <div className="space-y-1.5">
               <Label htmlFor="td-title">Title</Label>
               <Input id="td-title" value={form.title} onChange={set("title")} />
@@ -247,6 +268,7 @@ function TaskDetailDialog({ open, loading, task, fetchedAt, users, onClose }: {
                 <FileText className="size-3.5" />Open the brief and approved script
               </Link>
             )}
+            </>)}
             <TaskTimeBreakdown status={task.status} timing={task.timeTracking} history={task.statusHistory} fetchedAt={fetchedAt} />
             {/* Pinned to the bottom of the scrolling dialog so Save is always in reach */}
             <DialogFooter className="sticky bottom-0 z-10 -mx-6 -mb-6 mt-2 gap-2 border-t bg-background px-6 py-4 sm:justify-between after:absolute after:inset-x-0 after:top-full after:h-6 after:bg-background">
@@ -262,13 +284,61 @@ function TaskDetailDialog({ open, loading, task, fetchedAt, users, onClose }: {
               ) : <span />}
               <div className="flex gap-2">
                 <Button type="button" variant="outline" onClick={onClose}>Close</Button>
-                <Button type="submit" disabled={saveMutation.isPending}>{saveMutation.isPending ? "Saving…" : "Save"}</Button>
+                {!(readOnly && production) && <Button type="submit" disabled={saveMutation.isPending}>{saveMutation.isPending ? "Saving…" : "Save"}</Button>}
               </div>
             </DialogFooter>
           </form>
         )}
       </DialogContent>
     </Dialog>
+  );
+}
+
+/**
+ * Task details for someone who reaches the board through the menu grant only (production staff): the brief
+ * and the status of their own task. A production step is started here or on the board; the work is handed
+ * in for review on the task's own page.
+ */
+function OwnTaskSummary({ task, status, onStatus }: { task: TaskDetail; status: string; onStatus: (status: string) => void }) {
+  const production = task.production ?? null;
+  return (
+    <>
+      <div className="space-y-1">
+        <p className="font-semibold text-foreground">{task.title}</p>
+        {task.description && <p className="text-sm text-muted-foreground whitespace-pre-wrap">{task.description}</p>}
+      </div>
+      <div className="grid grid-cols-2 gap-3 text-sm">
+        <div className="space-y-1.5">
+          <Label>Status</Label>
+          {production ? (
+            <p className="h-9 flex items-center">{COLS.find((c) => c.key === task.status)?.label ?? task.status}</p>
+          ) : (
+            <select value={status} onChange={(e) => onStatus(e.target.value)} className={fieldCls}>
+              {COLS.map((c) => <option key={c.key} value={c.key}>{c.label}</option>)}
+            </select>
+          )}
+        </div>
+        <div className="space-y-1.5">
+          <Label>Deadline</Label>
+          <p className="h-9 flex items-center">{task.deadline ? new Date(task.deadline).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" }) : "—"}</p>
+        </div>
+        {production && (
+          <div className="space-y-1.5">
+            <Label>Stage</Label>
+            <p>{production.stepLabel}{production.item ? ` · ${production.item.label}` : ""}</p>
+          </div>
+        )}
+        <div className="space-y-1.5">
+          <Label>Priority</Label>
+          <p className="capitalize">{task.priority.toLowerCase()}</p>
+        </div>
+      </div>
+      {production && (
+        <Link href={`/production/tasks/${task.id}`} className="inline-flex w-fit items-center gap-1.5 text-sm font-medium text-foreground underline decoration-primary decoration-2 underline-offset-4 hover:text-muted-foreground">
+          <FileText className="size-4" />Open the task to start it, see the brief and hand in your work
+        </Link>
+      )}
+    </>
   );
 }
 
@@ -292,8 +362,14 @@ const PRIORITY_DOT: Record<string, string> = {
 
 export default function TasksKanbanPage() {
   const queryClient = useQueryClient();
+  const role = useAuthStore((st) => st.user?.role ?? "");
+  const canAssign = CAN_ASSIGN_TASKS.includes(role);
   const searchParams = useSearchParams()!;
   const [projectFilter, setProjectFilter] = useState("");
+  // Admins, project managers and coordination can also look role-wise: a role, then one of its people
+  const [view, setView]                   = useState<"project" | "role">("project");
+  const [roleFilter, setRoleFilter]       = useState("");
+  const [personFilter, setPersonFilter]   = useState("");
   const [addOpen, setAddOpen]             = useState(false);
   // Deep links like /tasks?task=<id> (from project and team pages) open that task's details
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(() => searchParams.get("task"));
@@ -314,6 +390,15 @@ export default function TasksKanbanPage() {
     queryFn: () => api<Array<{ id: string; name: string; role?: string }>>("/users/directory"),
   });
 
+  const byRole = canAssign && view === "role";
+  const taskQuery = new URLSearchParams(
+    Object.entries(byRole ? { assigneeRole: roleFilter, assignedTo: personFilter } : { projectId: projectFilter }).filter(([, v]) => v)
+  ).toString();
+  // Roles that have people, and the people of the chosen role
+  const teamRoles = [...new Set((users ?? []).map((u) => u.role).filter((r): r is string => !!r && r !== "CLIENT"))].sort((a, b) => roleLabel(a).localeCompare(roleLabel(b)));
+  const roleMembers = (users ?? []).filter((u) => u.role === roleFilter);
+  const person = roleMembers.find((u) => u.id === personFilter);
+
   const addTaskMutation = useMutation({
     mutationFn: (body: object) => api("/tasks", { method: "POST", body: JSON.stringify(body) }),
     onSuccess: () => {
@@ -329,8 +414,8 @@ export default function TasksKanbanPage() {
   });
 
   const { data: tasks, isLoading, isError, dataUpdatedAt: tasksFetchedAt } = useQuery({
-    queryKey: ["tasks", projectFilter],
-    queryFn: () => api<Task[]>(`/tasks${projectFilter ? `?projectId=${projectFilter}` : ""}`),
+    queryKey: ["tasks", taskQuery],
+    queryFn: () => api<Task[]>(`/tasks${taskQuery ? `?${taskQuery}` : ""}`),
   });
 
   const { data: taskDetail, isLoading: taskDetailLoading, dataUpdatedAt: taskDetailFetchedAt } = useQuery({
@@ -361,9 +446,9 @@ export default function TasksKanbanPage() {
     mutationFn: ({ id, status }: { id: string; status: string }) =>
       api(`/tasks/${id}/reorder`, { method: "PATCH", body: JSON.stringify({ status }) }),
     onMutate: async ({ id, status }) => {
-      await queryClient.cancelQueries({ queryKey: ["tasks", projectFilter] });
-      const previous = queryClient.getQueryData<Task[]>(["tasks", projectFilter]);
-      queryClient.setQueryData<Task[]>(["tasks", projectFilter], (old) =>
+      await queryClient.cancelQueries({ queryKey: ["tasks", taskQuery] });
+      const previous = queryClient.getQueryData<Task[]>(["tasks", taskQuery]);
+      queryClient.setQueryData<Task[]>(["tasks", taskQuery], (old) =>
         (old || []).map((t) => (t.id === id ? { ...t, status } : t))
       );
       return { previous };
@@ -385,13 +470,15 @@ export default function TasksKanbanPage() {
     },
     onError: (err, _vars, context) => {
       if (context?.previous) {
-        queryClient.setQueryData(["tasks", projectFilter], context.previous);
+        queryClient.setQueryData(["tasks", taskQuery], context.previous);
       }
       // Production tasks explain why (only coordination approves, earlier stage first…)
       toast.error((err as Error)?.message || "Failed to move task. Please try again.");
     },
     onSettled: () => {
       queryClient.invalidateQueries({ queryKey: ["tasks"] });
+      // My Production's counts and running task follow the board
+      queryClient.invalidateQueries({ queryKey: ["production"] });
     },
   });
 
@@ -440,6 +527,8 @@ export default function TasksKanbanPage() {
   );
 
   const allProjects = [...(projects?.ACTIVE || []), ...(projects?.ON_HOLD || []), ...(projects?.COMPLETED || [])] as { id: string; projectName: string }[];
+  // A new task goes on an active project, or none
+  const activeProjects = (projects?.ACTIVE || []) as { id: string; projectName: string }[];
   const grouped = COLS.reduce((acc, col) => {
     acc[col.key] = (tasks || []).filter((t) => t.status === col.key);
     return acc;
@@ -467,16 +556,52 @@ export default function TasksKanbanPage() {
       <div className="page-header">
         <div>
           <h1 className="page-title">Tasks Board</h1>
-          <p className="page-subtitle">Drag cards to update status · Timer auto-starts on In Progress</p>
+          <p className="page-subtitle">
+            {!canAssign ? "Your tasks · drag a card to update its status, or add your own"
+              : byRole ? (person ? `${person.name}'s tasks · ${roleLabel(roleFilter)}` : roleFilter ? `Tasks of everyone in ${roleLabel(roleFilter)}` : "Choose a role, then a person, to see their tasks")
+              : "Drag cards to update status · Timer auto-starts on In Progress"}
+          </p>
         </div>
-        <div className="flex items-center gap-2">
-          <select
-            value={projectFilter} onChange={(e) => setProjectFilter(e.target.value)}
-            className="h-9 rounded-lg border border-input bg-card px-3 text-sm min-w-[160px]"
-          >
-            <option value="">All Projects</option>
-            {allProjects.map((p) => <option key={p.id} value={p.id}>{p.projectName}</option>)}
-          </select>
+        <div className="flex flex-wrap items-center gap-2">
+          {canAssign && (
+            <div className="inline-flex h-9 rounded-lg border border-input bg-card p-0.5" role="group" aria-label="Board view">
+              {(["project", "role"] as const).map((v) => (
+                <button
+                  key={v} type="button" onClick={() => setView(v)} aria-pressed={view === v}
+                  className={`px-3 rounded-md text-sm font-medium transition-colors ${view === v ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:text-foreground"}`}
+                >
+                  {v === "project" ? "Project wise" : "Role wise"}
+                </button>
+              ))}
+            </div>
+          )}
+          {byRole ? (
+            <>
+              <select
+                value={roleFilter} onChange={(e) => { setRoleFilter(e.target.value); setPersonFilter(""); }}
+                className="h-9 rounded-lg border border-input bg-card px-3 text-sm min-w-[160px]" aria-label="Role"
+              >
+                <option value="">All roles</option>
+                {teamRoles.map((r) => <option key={r} value={r}>{roleLabel(r)}</option>)}
+              </select>
+              <select
+                value={personFilter} onChange={(e) => setPersonFilter(e.target.value)} disabled={!roleFilter}
+                className="h-9 rounded-lg border border-input bg-card px-3 text-sm min-w-[160px] disabled:opacity-50" aria-label="Person"
+              >
+                <option value="">{roleFilter ? `Everyone (${roleMembers.length})` : "Choose a role first"}</option>
+                {roleMembers.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}
+              </select>
+            </>
+          ) : (
+            <select
+              value={projectFilter} onChange={(e) => setProjectFilter(e.target.value)}
+              className="h-9 rounded-lg border border-input bg-card px-3 text-sm min-w-[160px]" aria-label="Project"
+            >
+              <option value="">All Projects</option>
+              <option value="none">Manual tasks (no project)</option>
+              {allProjects.map((p) => <option key={p.id} value={p.id}>{p.projectName}</option>)}
+            </select>
+          )}
           <Button onClick={() => setAddOpen(true)}><Plus className="size-4" />Add Task</Button>
         </div>
       </div>
@@ -577,20 +702,21 @@ export default function TasksKanbanPage() {
       {/* Add Task Dialog */}
       <Dialog open={addOpen} onOpenChange={(o) => { if (!o) { setAddOpen(false); setAddError(""); } }}>
         <DialogContent className="max-w-[min(32rem,calc(100vw-2rem))]">
-          <DialogHeader><DialogTitle>Add Task</DialogTitle></DialogHeader>
+          <DialogHeader><DialogTitle>{canAssign ? "Add Task" : "Add a task for yourself"}</DialogTitle></DialogHeader>
           <form
             onSubmit={(e) => {
               e.preventDefault();
               if (!newTitle.trim()) { setAddError("Task title is required."); return; }
-              if (!newProjectId) { setAddError("Please select a project."); return; }
               addTaskMutation.mutate({
                 title: newTitle.trim(),
-                projectId: newProjectId,
-                assignedTo: newAssignee || undefined,
+                // A manual task needs no project
+                projectId: newProjectId || null,
+                // Admins, project managers and coordination assign anyone; others add tasks for themselves
+                ...(canAssign && { assignedTo: newAssignee || undefined }),
                 priority: newPriority,
                 deadline: newDeadline || undefined,
                 description: newDescription.trim() || undefined,
-                status: "BACKLOG",
+                status: "TO_DO",
               });
             }}
             className="space-y-4 pt-1"
@@ -623,15 +749,15 @@ export default function TasksKanbanPage() {
             {/* Project + Assignee */}
             <div className="grid grid-cols-2 gap-3">
               <div className="space-y-1.5 col-span-2">
-                <Label htmlFor="t-project">Project *</Label>
+                <Label htmlFor="t-project">Project</Label>
                 <select
                   id="t-project"
                   value={newProjectId}
                   onChange={(e) => { setNewProjectId(e.target.value); setAddError(""); }}
                   className="w-full h-9 rounded-lg border border-input bg-background px-3 text-sm focus:outline-none focus:ring-2 focus:ring-ring"
                 >
-                  <option value="">Select project…</option>
-                  {allProjects.map((p) => <option key={p.id} value={p.id}>{p.projectName}</option>)}
+                  <option value="">No project (manual task)</option>
+                  {activeProjects.map((p) => <option key={p.id} value={p.id}>{p.projectName}</option>)}
                 </select>
               </div>
 
@@ -660,6 +786,7 @@ export default function TasksKanbanPage() {
                 />
               </div>
 
+              {canAssign && (
               <div className="space-y-1.5 col-span-2">
                 <Label htmlFor="t-assignee">Assign to</Label>
                 <select
@@ -672,6 +799,7 @@ export default function TasksKanbanPage() {
                   {users?.filter((u) => u.role !== "CLIENT").map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}
                 </select>
               </div>
+              )}
             </div>
 
             {addError && (

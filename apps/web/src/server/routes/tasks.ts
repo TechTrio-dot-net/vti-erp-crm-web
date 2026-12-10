@@ -1,9 +1,10 @@
 import { Router } from 'express';
-import { and, asc, eq, gte, isNull, ne, or, type SQL } from 'drizzle-orm';
+import { and, asc, eq, gte, isNull, ne, or, sql, type SQL } from 'drizzle-orm';
 import { db } from '../db/index';
 import { projects, tasks, users } from '../db/schema';
-import { authMiddleware, requirePermission, requireRole, AuthRequest } from '../lib/auth';
-import { optionalId, pickColumns, sendError, uuidParam } from '../lib/http';
+import { authMiddleware, requireRole, AuthRequest } from '../lib/auth';
+import { HttpError, optionalId, pickColumns, sendError, uuidParam } from '../lib/http';
+import { canManageTasks, requireTaskAccess, requireTaskManager, seesAllProjects, type ScopedRequest } from '../lib/menuAccess';
 import { inBdmProjects, inClientProjects, pick } from '../lib/scopes';
 import { toApi } from '../lib/serialize';
 import { emitKanbanUpdated } from '../lib/realtime';
@@ -11,7 +12,7 @@ import { background } from '../lib/background';
 import { itemDeadline, projectOfTask, syncProjectFromTasks } from '../lib/projectSync';
 import { statusHistory, timingForTasks, withTiming } from '../lib/taskTiming';
 import { notifyUsers } from '../services/activityService';
-import { approveTask, stepCrew } from '../services/production';
+import { approveTask, startTask, stepCrew } from '../services/production';
 import { PRODUCTION_ROLE_LABELS, isProductionStep } from '../../lib/production';
 import { STEP_LABELS } from '../../lib/projectWorkflow';
 import {
@@ -62,27 +63,71 @@ async function completeProductionTask(req: AuthRequest, task: { id: string; stat
   return true;
 }
 
+const BOARD_STATUSES = ['BACKLOG', 'TO_DO', 'IN_PROGRESS', 'REVIEW', 'REVISION', 'COMPLETED'] as const;
+
+/**
+ * Anyone but admins and coordination (requireTaskAccess) moves only their own tasks, and only the status. A production step keeps My Production's rules: it can be started
+ * here (same checks and clock as the Start button), while handing work in and approval happen on the
+ * task's own page, where the deliverable is attached and coordination reviews it.
+ */
+async function moveOwnTask(
+  req: ScopedRequest,
+  task: { id: string; status: string; assignedTo: string | null; projectId: string | null; workflowStep: string | null },
+  status: unknown
+): Promise<void> {
+  if (task.assignedTo !== req.user!.id) throw new HttpError(403, 'This task is not assigned to you');
+  if (typeof status !== 'string' || !(BOARD_STATUSES as readonly string[]).includes(status)) throw new HttpError(400, 'Choose a status');
+  if (status === task.status) return;
+  if (isProductionStep(task.workflowStep)) {
+    if (status === 'IN_PROGRESS') return startTask({ id: req.user!.id, role: req.user!.role }, task.id);
+    throw new HttpError(409, 'Open the task to hand in your work: coordination reviews and approves it from there.');
+  }
+  await db
+    .update(tasks)
+    .set({ status: status as (typeof BOARD_STATUSES)[number], completedAt: status === 'COMPLETED' ? new Date() : null, updatedAt: new Date() })
+    .where(eq(tasks.id, task.id));
+  await syncProjectFromTasks(task.projectId, req.user!.id);
+}
+
+/** On the project's team, or holding one of its tasks */
+async function hasWorkOn(projectId: string, userId: string): Promise<boolean> {
+  const [row] = await db
+    .select({ id: projects.id })
+    .from(projects)
+    .where(
+      and(
+        eq(projects.id, projectId),
+        sql`(EXISTS (SELECT 1 FROM project_team_members m WHERE m.project_id = ${projects.id} AND m.user_id = ${userId})
+          OR EXISTS (SELECT 1 FROM tasks t WHERE t.project_id = ${projects.id} AND t.assigned_to = ${userId}))`
+      )
+    )
+    .limit(1);
+  return !!row;
+}
+
 /** Side effects run after the response is sent; failures are logged, never surfaced to the caller */
 function inBackground(label: string, work: () => Promise<unknown>) {
   void background(work(), `Tasks: ${label}`);
 }
 
-router.get('/', requirePermission('tasks', 'read'), async (req: AuthRequest, res) => {
+router.get('/', requireTaskAccess('read'), async (req: ScopedRequest, res) => {
   try {
     const role = req.user!.role;
     const conditions: (SQL | undefined)[] = [];
-    if (role === 'CLIENT') {
-      conditions.push(inClientProjects(tasks.projectId, req.user!.clientId));
-    } else if (['DEVELOPER', 'DESIGNER', 'TEAM_MEMBER'].includes(role)) {
-      conditions.push(eq(tasks.assignedTo, req.user!.id));
-    } else if (role === 'SALES') {
-      conditions.push(inBdmProjects(tasks.projectId, req.user!.id));
-    }
-    // MANAGEMENT, SUPER_ADMIN, PROJECT_MANAGER, MARKETING, ADS_TEAM, SUPPORT see all tasks
+    // Everyone but admins, coordination and clients sees just the tasks assigned to them
+    if (req.ownWorkOnly) conditions.push(eq(tasks.assignedTo, req.user!.id));
+    else if (role === 'CLIENT') conditions.push(inClientProjects(tasks.projectId, req.user!.clientId));
+    // Admins and coordination see every task
 
     const { status, priority } = req.query;
-    const projectId = optionalId(req.query.projectId, 'projectId');
+    // projectId=none: the manual tasks that belong to no project
+    const noProject = req.query.projectId === 'none';
+    const projectId = noProject ? undefined : optionalId(req.query.projectId, 'projectId');
     const assignedTo = optionalId(req.query.assignedTo, 'assignedTo');
+    if (noProject) conditions.push(isNull(tasks.projectId));
+    // Role-wise board: the tasks of everyone holding a role (the person filter narrows it to one of them)
+    const assigneeRole = typeof req.query.assigneeRole === 'string' ? req.query.assigneeRole.trim() : '';
+    if (assigneeRole) conditions.push(sql`${tasks.assignedTo} IN (SELECT u.id FROM users u WHERE u.role = ${assigneeRole})`);
     if (projectId) conditions.push(eq(tasks.projectId, projectId));
     if (assignedTo) conditions.push(eq(tasks.assignedTo, assignedTo));
     if (typeof status === 'string' && status) conditions.push(eq(tasks.status, status as typeof tasks.$inferSelect.status));
@@ -111,13 +156,14 @@ router.get('/', requirePermission('tasks', 'read'), async (req: AuthRequest, res
   }
 });
 
-router.get('/:id', requirePermission('tasks', 'read'), async (req: AuthRequest, res) => {
+router.get('/:id', requireTaskAccess('read'), async (req: ScopedRequest, res) => {
   try {
     const task = await db.query.tasks.findFirst({
       where: eq(tasks.id, req.params.id as string),
       with: { assignee: pick.userNameEmail, project: pick.projectNameClient, creator: pick.userName },
     });
     if (!task) return res.status(404).json({ message: 'Task not found' });
+    if (req.ownWorkOnly && task.assignedTo !== req.user!.id) return res.status(403).json({ message: 'This task is not assigned to you' });
     if (req.user?.role === 'CLIENT' && task.project?.clientId !== req.user.clientId) {
       return res.status(403).json({ message: 'Forbidden' });
     }
@@ -136,7 +182,8 @@ router.get('/:id', requirePermission('tasks', 'read'), async (req: AuthRequest, 
       assignedTo: t?.assignedTo ?? null,
       assigneeName: t?.assigneeName ?? null,
     });
-    const [owner] = crew
+    // stepCrew is null for a task with no project, so a crew always comes with one
+    const [owner] = crew && task.projectId
       ? await db
           .select({ endDate: projects.endDate, itemDeadlines: projects.itemDeadlines, itemCount: projects.itemCount, itemLabel: projects.itemLabel })
           .from(projects)
@@ -157,16 +204,39 @@ router.get('/:id', requirePermission('tasks', 'read'), async (req: AuthRequest, 
       main: slot(crew.rule.role, crew.main),
       extras: crew.extras.map((e) => slot(e.role, e.task)),
     };
-    res.json({ ...toApi(task), timeTracking: timing.get(task.id), statusHistory: history, production: production || null });
+    // canEdit: false for someone working their own task, where only the status moves
+    res.json({ ...toApi(task), timeTracking: timing.get(task.id), statusHistory: history, production: production || null, canEdit: !req.ownWorkOnly });
   } catch (err) {
     sendError(res, err, 'Failed to fetch task');
   }
 });
 
-router.post('/', requirePermission('tasks', 'create'), async (req, res) => {
+/**
+ * A new task. Admins, project managers and coordination give it to anyone; everyone else adds tasks for
+ * themselves only. The project is optional: a manual task can stand on its own. Someone adding their own
+ * task can link only a project they can see.
+ */
+router.post('/', requireTaskAccess('read'), async (req, res) => {
   try {
-    const authReq = req as AuthRequest;
+    const authReq = req as ScopedRequest;
+    const me = authReq.user!;
     const values = pickColumns(tasks, req.body, EDITABLE_FIELDS);
+    if (typeof values.title !== 'string' || !values.title.trim()) throw new HttpError(400, 'Give the task a title');
+    values.title = values.title.trim();
+    if (!canManageTasks(me.role)) values.assignedTo = me.id;
+    if (!values.projectId) values.projectId = null;
+    else {
+      const projectId = optionalId(values.projectId, 'projectId')!;
+      const [project] = await db.select({ id: projects.id }).from(projects).where(eq(projects.id, projectId)).limit(1);
+      if (!project) throw new HttpError(400, 'Project not found');
+      if (!seesAllProjects(me.role) && !(await hasWorkOn(projectId, me.id))) throw new HttpError(403, 'Choose one of your own projects, or none');
+    }
+    if (values.assignedTo) {
+      const assigneeId = optionalId(values.assignedTo, 'assignedTo')!;
+      const [person] = await db.select({ id: users.id }).from(users).where(and(eq(users.id, assigneeId), eq(users.isActive, true))).limit(1);
+      if (!person) throw new HttpError(400, 'Choose an active team member');
+    }
+    if (!values.status) values.status = 'TO_DO';
     const [created] = await db
       .insert(tasks)
       .values({
@@ -180,14 +250,15 @@ router.post('/', requirePermission('tasks', 'create'), async (req, res) => {
     res.status(201).json(toApi(task));
     emitKanbanUpdated({ id: task.id });
 
-    if (task.assignee) {
+    // Nobody to tell about a task you gave yourself
+    if (task.assignee && task.assignee.id !== me.id) {
       const assignee = task.assignee;
       inBackground('assignment notification', async () => {
         const creatorName = (await userName(authReq.user!.id)) || 'Someone';
         const projectName = task.project?.projectName || '';
         await notifyUsers([assignee.id], {
           title: 'New task assigned',
-          body: `${creatorName} assigned you "${task.title}" in ${projectName}`,
+          body: `${creatorName} assigned you "${task.title}"${projectName ? ` in ${projectName}` : ''}`,
           type: 'task-assigned',
           link: '/tasks',
         });
@@ -211,9 +282,9 @@ router.post('/', requirePermission('tasks', 'create'), async (req, res) => {
   }
 });
 
-router.patch('/:id', requirePermission('tasks', 'update'), async (req, res) => {
+router.patch('/:id', requireTaskAccess('update'), async (req, res) => {
   try {
-    const authReq = req as AuthRequest;
+    const authReq = req as ScopedRequest;
     const id = req.params.id as string;
     const [prev] = await db
       .select({ id: tasks.id, status: tasks.status, assignedTo: tasks.assignedTo, projectId: tasks.projectId, workflowStep: tasks.workflowStep })
@@ -221,8 +292,20 @@ router.patch('/:id', requirePermission('tasks', 'update'), async (req, res) => {
       .where(eq(tasks.id, id))
       .limit(1);
     if (!prev) return res.status(404).json({ message: 'Task not found' });
+    if (authReq.ownWorkOnly) {
+      await moveOwnTask(authReq, prev, req.body?.status);
+      const task = await findTaskWithRelations(id);
+      res.json(toApi(task!));
+      emitKanbanUpdated({ id });
+      return;
+    }
 
     const updates: Partial<typeof tasks.$inferInsert> = pickColumns(tasks, req.body, EDITABLE_FIELDS);
+    // Clearing the project turns it into a manual task (production steps always keep theirs)
+    if (updates.projectId === ('' as unknown) || updates.projectId === null) {
+      if (prev.workflowStep) delete updates.projectId;
+      else updates.projectId = null;
+    }
     // The approval sets the status (and checks who may approve) before the other fields are saved
     if (await completeProductionTask(authReq, prev, updates.status)) delete updates.status;
     const becameCompleted = updates.status === 'COMPLETED' && prev.status !== 'COMPLETED';
@@ -301,12 +384,13 @@ router.patch('/:id', requirePermission('tasks', 'update'), async (req, res) => {
       });
     }
 
-    if (enteredReview) {
+    if (enteredReview && task.projectId) {
+      const projectId = task.projectId;
       inBackground('approval request email', async () => {
         const [proj] = await db
           .select({ clientEmail: projects.clientEmail })
           .from(projects)
-          .where(eq(projects.id, task.projectId))
+          .where(eq(projects.id, projectId))
           .limit(1);
         if (proj?.clientEmail) {
           await sendEmail(
@@ -323,16 +407,23 @@ router.patch('/:id', requirePermission('tasks', 'update'), async (req, res) => {
   }
 });
 
-router.patch('/:id/reorder', requirePermission('tasks', 'update'), async (req, res) => {
+router.patch('/:id/reorder', requireTaskAccess('update'), async (req, res) => {
   try {
     const status = req.body?.status as typeof tasks.$inferSelect.status;
     const position = typeof req.body?.position === 'number' ? req.body.position : undefined;
     const [current] = await db
-      .select({ id: tasks.id, status: tasks.status, workflowStep: tasks.workflowStep })
+      .select({ id: tasks.id, status: tasks.status, workflowStep: tasks.workflowStep, assignedTo: tasks.assignedTo, projectId: tasks.projectId })
       .from(tasks)
       .where(eq(tasks.id, req.params.id as string))
       .limit(1);
     if (!current) return res.status(404).json({ message: 'Task not found' });
+    if ((req as ScopedRequest).ownWorkOnly) {
+      await moveOwnTask(req as ScopedRequest, current, status);
+      const task = await findTaskWithRelations(current.id);
+      res.json(toApi(task!));
+      emitKanbanUpdated({ id: current.id });
+      return;
+    }
     if (await completeProductionTask(req as AuthRequest, current, status)) {
       if (position !== undefined) await db.update(tasks).set({ position }).where(eq(tasks.id, current.id));
       const done = await db.query.tasks.findFirst({ where: eq(tasks.id, current.id), with: { assignee: pick.userName, project: pick.projectName } });
@@ -433,7 +524,7 @@ router.post('/:id/reject', requireRole('CLIENT'), async (req, res) => {
   }
 });
 
-router.delete('/:id', requirePermission('tasks', 'delete'), async (req, res) => {
+router.delete('/:id', requireTaskManager, async (req, res) => {
   try {
     const [deleted] = await db
       .delete(tasks)

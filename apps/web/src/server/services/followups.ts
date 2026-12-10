@@ -4,6 +4,7 @@ import { leadFollowups, leads, type BusinessType, type FollowupOutcome, type Lea
 import { dayIn } from '../erp/time';
 import { CLOSED_STAGES } from '../lib/crm';
 import { HttpError, optionalDate } from '../lib/http';
+import { syncLeadStatusLater } from './sheetStatusSync';
 
 export const STAGES: LeadStage[] = ['AWARENESS', 'CONTACTED', 'PROPOSAL', 'NEGOTIATION', 'WON', 'LOST'];
 export const OUTCOMES: FollowupOutcome[] = ['CONNECTED', 'CALL_BACK', 'NOT_REACHABLE', 'INTERESTED', 'NOT_INTERESTED', 'CONVERTED', 'LOST'];
@@ -138,15 +139,18 @@ export async function logFollowup(
     updates.stage = input.stage as LeadStage;
     updates.closedAt = CLOSED_STAGES.includes(input.stage as (typeof CLOSED_STAGES)[number]) ? now : null;
   }
-  // The lead's status (as on the BDM dashboard) follows the call; a stage change without one ends the old status
+  // The lead's status (as on the BDM dashboard) follows the call; a stage change without one ends the old
+  // status. So does closing the lead again: re-marking a lost lead lost (say, "Not reachable" → a new
+  // reason) must not leave the old status showing.
+  const closesLead = outcome === 'LOST' || outcome === 'NOT_INTERESTED' || outcome === 'CONVERTED';
   if (input.statusLabel) updates.statusLabel = input.statusLabel;
-  else if (updates.stage && updates.stage !== lead.stage) updates.statusLabel = outcome === 'NOT_INTERESTED' ? 'Not Interested' : null;
+  else if ((updates.stage && updates.stage !== lead.stage) || closesLead) updates.statusLabel = outcome === 'NOT_INTERESTED' ? 'Not Interested' : null;
   if (!CLOSED_STAGES.includes((updates.stage ?? lead.stage) as (typeof CLOSED_STAGES)[number]) && lead.closedAt) {
     updates.closedAt = null; // reopened
     updates.lostReason = null;
   }
 
-  return db.transaction(async (tx) => {
+  const result = await db.transaction(async (tx) => {
     const inserted = await tx
       .insert(leadFollowups)
       .values({
@@ -172,4 +176,11 @@ export async function logFollowup(
     await tx.update(leads).set(updates).where(eq(leads.id, lead.id));
     return { saved: true };
   });
+  // The lead's Google Sheet row follows its status (only when it actually changed)
+  // A new lost reason counts too: the sheet always shows the latest one
+  const changed = (key: 'stage' | 'statusLabel' | 'lostReason') => key in updates && updates[key] !== lead[key];
+  if (result.saved && (changed('stage') || changed('statusLabel') || changed('lostReason'))) {
+    syncLeadStatusLater(lead.id);
+  }
+  return result;
 }
