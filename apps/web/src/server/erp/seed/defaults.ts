@@ -4,7 +4,7 @@ import { companySettings, roles, type SettingType } from '../../db/schema';
 import { SYSTEM_ROLES } from '../../lib/erpPermissions';
 import { invalidateRoleCache } from '../context';
 import { flushSettings } from '../settings';
-import { ensureAddedServices } from './catalog';
+import { ensureAddedServices, ensureVideoEditingService } from './catalog';
 
 export const ADDRESS = '306, Venus Benecia Building, Pakwan Cross Road, S.G.Highway, Ahmedabad, Gujarat';
 
@@ -71,6 +71,7 @@ export async function ensureErpDefaults(): Promise<void> {
     });
 
   await ensureAddedServices();
+  await ensureVideoEditingService();
 
   invalidateRoleCache();
   flushSettings();

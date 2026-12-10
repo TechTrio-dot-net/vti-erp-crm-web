@@ -1,6 +1,11 @@
 import { SERVICE_FIELDS, type ServiceField } from '../db/schema';
 
-export const SERVICE_VIDEO_EDITING = 'video-editing';
+/** Shown as "Video Production"; keeps its original slug so existing quotations and pricing rules stay linked */
+export const SERVICE_VIDEO_PRODUCTION = 'video-editing';
+/** Editing only: one rate for every video type and no performer */
+export const SERVICE_VIDEO_EDITING = 'video-edit';
+/** Starting per-minute rate of Video Editing; admins change it in Pricing Rules */
+export const VIDEO_EDITING_BASE_RATE = 3250;
 export const SERVICE_VOICE_OVER = 'voice-over';
 export const SERVICE_DUBBING = 'dubbing';
 export const SERVICE_SOCIAL_MEDIA_MARKETING = 'social-media-marketing';
@@ -13,6 +18,7 @@ export type ServiceStatus = (typeof SERVICE_STATUSES)[number];
 
 /** Seed defaults for the services shipped with the app; live values are on each service's `fields` */
 export const DEFAULT_SERVICE_FIELDS: Record<string, ServiceField[]> = {
+  [SERVICE_VIDEO_PRODUCTION]: ['artist_id', 'video_type_id'],
   [SERVICE_VIDEO_EDITING]: ['artist_id', 'video_type_id'],
   [SERVICE_VOICE_OVER]: ['artist_id', 'language_id'],
   [SERVICE_DUBBING]: ['artist_id', 'source_language_id', 'language_id'],
@@ -37,6 +43,14 @@ export function quotationFields(service: Pick<ServiceLike, 'fields' | 'slug'>): 
 /** Quotations can be written for active services (a service with no fields is quoted per unit) */
 export function isQuotable(service: Pick<ServiceLike, 'active' | 'comingSoon'>): boolean {
   return serviceStatus(service) === 'active';
+}
+
+/**
+ * The video type only describes the work: it takes no performer, needs no entered price and the
+ * service's own rules price every type (Video Editing)
+ */
+export function flatVideoRate(service: Pick<ServiceLike, 'slug'>): boolean {
+  return service.slug === SERVICE_VIDEO_EDITING;
 }
 
 /** Choosing this service's artist needs artists.assign (video editing) */

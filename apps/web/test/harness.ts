@@ -20,7 +20,7 @@ import {
 import { invalidateAuthUser, signAccessToken } from '../src/server/lib/auth';
 import { forgetAll } from '../src/server/erp/cache';
 import { invalidateRoleCache } from '../src/server/erp/context';
-import { SERVICE_DUBBING, SERVICE_VIDEO_EDITING, SERVICE_VOICE_OVER } from '../src/server/erp/catalog';
+import { SERVICE_DUBBING, SERVICE_VIDEO_PRODUCTION, SERVICE_VOICE_OVER } from '../src/server/erp/catalog';
 import { seedCatalog } from '../src/server/erp/seed/catalog';
 import { ensureErpDefaults } from '../src/server/erp/seed/defaults';
 import { hashPassword } from '../src/server/utils/password';
@@ -89,7 +89,7 @@ export async function resetDb(): Promise<void> {
 
 /** service slug → [artist code, artist name, rate per minute] */
 const FIXTURES: [string, string, string, number][] = [
-  [SERVICE_VIDEO_EDITING, 'VE_DEMO_001', 'Demo Video Editor', 1500],
+  [SERVICE_VIDEO_PRODUCTION, 'VE_DEMO_001', 'Demo Video Editor', 1500],
   [SERVICE_VOICE_OVER, 'VO_F_DP0002', 'Demo Voice Artist', 2300],
   [SERVICE_DUBBING, 'DB_DEMO_001', 'Demo Dubbing Artist', 2000],
 ];
@@ -207,7 +207,7 @@ export async function voiceOverItem(overrides: Line = {}): Promise<Line> {
 
 export async function videoEditingItem(overrides: Line = {}): Promise<Line> {
   return {
-    service_id: await serviceIdOf(SERVICE_VIDEO_EDITING),
+    service_id: await serviceIdOf(SERVICE_VIDEO_PRODUCTION),
     artist_id: await artistId('VE_DEMO_001'),
     video_type_id: await videoTypeId(),
     language_id: await languageId('English'),
@@ -233,7 +233,7 @@ export async function dubbingItem(overrides: Line = {}): Promise<Line> {
 export async function standardVideoEditingRate(rate: number): Promise<void> {
   await db.insert(pricingRules).values({
     name: 'Video Editing — standard rate',
-    serviceId: await serviceIdOf(SERVICE_VIDEO_EDITING),
+    serviceId: await serviceIdOf(SERVICE_VIDEO_PRODUCTION),
     unit: 'per_minute',
     basePrice: String(rate),
   });

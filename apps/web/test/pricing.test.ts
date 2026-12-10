@@ -1,7 +1,14 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { eq } from 'drizzle-orm';
 import { pricingRules, services } from '../src/server/db/schema';
-import { SERVICE_SOCIAL_MEDIA, SERVICE_SOCIAL_MEDIA_MARKETING, SERVICE_VOICE_OVER, SERVICE_WEBSITE } from '../src/server/erp/catalog';
+import {
+  SERVICE_SOCIAL_MEDIA,
+  SERVICE_SOCIAL_MEDIA_MARKETING,
+  SERVICE_VIDEO_EDITING,
+  SERVICE_VIDEO_PRODUCTION,
+  SERVICE_VOICE_OVER,
+  SERVICE_WEBSITE,
+} from '../src/server/erp/catalog';
 import { ensureErpDefaults } from '../src/server/erp/seed/defaults';
 import { updateSettings } from '../src/server/erp/settings';
 import {
@@ -362,6 +369,58 @@ describe('Pricing', () => {
       const { body } = await calculate(admin, await voiceOverItem({ quantity: 0, service_id: 'nope' })).expect(422);
       expect(body.errors['items.0.quantity']).toBeDefined();
       expect(body.errors['items.0.service_id']).toBeDefined();
+    });
+  });
+
+  describe('Video Editing (editing only)', () => {
+    const editingItem = async (overrides: Line = {}): Promise<Line> => ({
+      service_id: await serviceIdOf(SERVICE_VIDEO_EDITING),
+      artist_id: await artistId('SV_14_VE'),
+      video_type_id: await videoTypeId('UGC Video'),
+      duration_minutes: 3,
+      quantity: 1,
+      ...overrides,
+    });
+
+    it('prices every video type at the 3250 standard rate, with no performer', async () => {
+      const { body } = await calculate(admin, await editingItem()).expect(200);
+      expect(body.data.items[0].base_price).toBe('3250.00');
+      expect(body.data.items[0].line_total).toBe('9750.00');
+      expect(body.data.items[0].performer_id).toBeNull();
+
+      // A video type that otherwise needs an entered price uses the standard rate too
+      const custom = await calculate(admin, await editingItem({ video_type_id: await videoTypeId('Product Shoot'), quantity: 2 })).expect(200);
+      expect(custom.body.data.items[0].line_total).toBe('19500.00');
+    });
+
+    it('takes an entered price in place of the base price', async () => {
+      const { body } = await calculate(admin, await editingItem({ custom_price: 4000, duration_minutes: 1 })).expect(200);
+      expect(body.data.items[0].base_price).toBe('3250.00');
+      expect(body.data.items[0].line_total).toBe('4000.00');
+    });
+
+    it('still needs a video type', async () => {
+      const { body } = await calculate(admin, await editingItem({ video_type_id: null })).expect(422);
+      expect(body.errors['items.0.video_type_id']).toBeDefined();
+    });
+
+    it('is added after Video Production on deploy, renaming the old Video Editing, only once', async () => {
+      await db.delete(pricingRules).where(eq(pricingRules.serviceId, await serviceIdOf(SERVICE_VIDEO_EDITING)));
+      await db.delete(services).where(eq(services.slug, SERVICE_VIDEO_EDITING));
+      await db.update(services).set({ name: 'Video Editing' }).where(eq(services.slug, SERVICE_VIDEO_PRODUCTION));
+      await ensureErpDefaults();
+      await ensureErpDefaults();
+
+      const rows = await db.select({ slug: services.slug, name: services.name }).from(services).orderBy(services.sortOrder, services.name);
+      const slugs = rows.map((r) => r.slug);
+      expect(slugs.filter((slug) => slug === SERVICE_VIDEO_EDITING)).toHaveLength(1);
+      expect(slugs.indexOf(SERVICE_VIDEO_EDITING)).toBe(slugs.indexOf(SERVICE_VIDEO_PRODUCTION) + 1);
+      expect(rows.find((r) => r.slug === SERVICE_VIDEO_PRODUCTION)?.name).toBe('Video Production');
+      expect(rows.find((r) => r.slug === SERVICE_VIDEO_EDITING)?.name).toBe('Video Editing');
+
+      // Production's editors carry over and the standard rate is in place
+      const { body } = await calculate(admin, await editingItem({ artist_id: await artistId('VE_DEMO_001') })).expect(200);
+      expect(body.data.items[0].line_total).toBe('9750.00');
     });
   });
 

@@ -97,7 +97,7 @@ function SummaryLine({
   // The artist can be changed here whenever this viewer may choose one for this
   // service; otherwise the assigned code is shown, or nothing while it's pending.
   const assignable = Boolean(onAssignArtist) && (artistOptions?.length ?? 0) > 0;
-  const artistLabel = s.service.slug === "video-editing" ? "Video editor" : "Artist";
+  const artistLabel = ["video-editing", "video-edit"].includes(s.service.slug) ? "Video editor" : "Artist";
   const details: [string, string][] = [
     ...(!assignable && s.artist ? ([[artistLabel, s.artist.code]] as [string, string][]) : []),
     ...(s.video_type ? ([["Video type", s.video_type.name]] as [string, string][]) : []),

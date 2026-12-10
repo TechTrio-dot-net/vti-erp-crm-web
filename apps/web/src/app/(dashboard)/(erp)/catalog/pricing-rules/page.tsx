@@ -33,6 +33,8 @@ interface PricingRule {
 }
 
 const form = (s: Sources) => s.form as QuotationLookups | null | undefined;
+/** Services quoted by video type: Video Production ("video-editing") and Video Editing ("video-edit") */
+const VIDEO_SERVICES = ["video-editing", "video-edit"];
 const serviceSlug = (v: FormValues, s: Sources) => form(s)?.services.find((svc) => String(svc.id) === v.service_id)?.slug;
 /** Whether the chosen service asks for a language (video editing doesn't). */
 const usesLanguage = (v: FormValues, s: Sources) => form(s)?.services.find((svc) => String(svc.id) === v.service_id)?.fields.includes("language_id") ?? true;
@@ -73,7 +75,7 @@ const fields: CrudField[] = [
     label: "Video type",
     type: "select",
     placeholder: "Any video type",
-    visible: (v, s) => serviceSlug(v, s) === "video-editing",
+    visible: (v, s) => VIDEO_SERVICES.includes(serviceSlug(v, s) ?? ""),
     options: (s) => form(s)?.video_types.map((t) => ({ value: String(t.id), label: t.name })) ?? [],
   },
   {
@@ -201,10 +203,8 @@ const config: CrudConfig<PricingRule> = {
 
     if (slug !== "dubbing") payload.source_language_id = null;
     if (!usesLanguage(values, sources)) payload.language_id = null;
-    if (slug !== "video-editing") {
-      payload.video_type_id = null;
-      payload.performer_id = null;
-    }
+    if (!VIDEO_SERVICES.includes(slug ?? "")) payload.video_type_id = null;
+    if (slug !== "video-editing") payload.performer_id = null;
 
     return payload;
   },

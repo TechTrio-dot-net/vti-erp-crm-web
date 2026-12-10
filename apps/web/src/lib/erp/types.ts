@@ -91,6 +91,8 @@ export interface LookupService {
   /** True = only holders of artists.assign may choose this service's artist. */
   artist_restricted: boolean;
   fields: ServiceField[];
+  /** True = one rate for every video type, with no performer or required price (Video Editing). */
+  flat_video_rate: boolean;
   artists: LookupArtist[];
 }
 

@@ -32,8 +32,8 @@ export const STEP_LABELS: Record<string, string> = Object.fromEntries(WORKFLOW_S
  * `services` are the quotation service slugs that suggest this type.
  */
 export const PROJECT_TYPES = [
-  { key: "video",     label: "Video production", unit: "Video",      steps: ["script", "shoot", "video_edit"],   services: [] as string[] },
-  { key: "editing",   label: "Video editing",    unit: "Video",      steps: ["video_edit"],                      services: ["video-editing"] },
+  { key: "video",     label: "Video production", unit: "Video",      steps: ["script", "shoot", "video_edit"],   services: ["video-editing"] as string[] },
+  { key: "editing",   label: "Video editing",    unit: "Video",      steps: ["video_edit"],                      services: ["video-edit"] },
   { key: "social",    label: "Social media",     unit: "Video",      steps: ["shoot", "video_edit", "post", "ads"], services: ["social-media-marketing", "social-media"] },
   { key: "voiceover", label: "Voice over",       unit: "Voice over", steps: ["script", "recording", "audio_edit"], services: ["voice-over"] },
   { key: "dubbing",   label: "Dubbing",          unit: "Video",      steps: ["translation", "dubbing", "mixing"], services: ["dubbing"] },

@@ -40,6 +40,7 @@ const DEFAULT_LABELS: Record<ServiceField, string> = {
 // Service-specific wording from the brief; the fields themselves come from the API.
 const SERVICE_LABELS: Record<string, Partial<Record<ServiceField, string>>> = {
   "video-editing": { artist_id: "Video Editor" },
+  "video-edit": { artist_id: "Video Editor" },
   "voice-over": { artist_id: "Voice Artist" },
   dubbing: { artist_id: "Dubbing Artist", language_id: "Dubbing Language" },
 };
@@ -238,9 +239,11 @@ export function QuotationForm({ initial, prefill, leadId }: {
 
   const services = lookups?.services ?? [];
   const activeService = services.find((s) => s.slug === activeSlug) ?? services.find((s) => s.is_quotable) ?? services[0];
-  const selectedVideoType = activeService?.fields.includes("video_type_id")
-    ? lookups?.video_types.find((v) => String(v.id) === draft.video_type_id)
-    : undefined;
+  // A flat-rate service (Video Editing) treats the video type as a description: no performer, no required price.
+  const selectedVideoType =
+    activeService?.fields.includes("video_type_id") && !activeService.flat_video_rate
+      ? lookups?.video_types.find((v) => String(v.id) === draft.video_type_id)
+      : undefined;
   const draftItem = buildItem(activeService, draft, selectedVideoType);
 
   const includeGst = doc.include_gst ?? true;

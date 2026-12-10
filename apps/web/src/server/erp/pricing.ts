@@ -16,7 +16,7 @@ import {
 import { isUuid } from '../lib/http';
 import { Decimal, dec, money, trimZeros } from './decimal';
 import { ValidationError } from './errors';
-import { isQuotable, quotationFields, restrictsArtistSelection } from './catalog';
+import { flatVideoRate, isQuotable, quotationFields, restrictsArtistSelection } from './catalog';
 import { getBoolean, getNumber, getString } from './settings';
 
 /** One line as the client sends it */
@@ -230,10 +230,12 @@ async function priceLine(item: QuotationItemInput, index: number, day: string): 
     errors[key('language_id')] = 'The dubbing language must differ from the source language.';
   }
   if (selected.video_type_id && !videoType) errors[key('video_type_id')] = 'The selected video type is not available.';
+  // Where the service prices every video type alike, the type's performer and custom-price settings don't apply
+  const typeRates = videoType && !flatVideoRate(service) ? videoType : null;
 
   // Only a video type that needs a performer takes one, so a leftover choice cannot change the rule
   let performer: { id: string; code: string; name: string } | null = null;
-  if (videoType?.requiresPerformer) {
+  if (typeRates?.requiresPerformer) {
     performer =
       item.performer_id && isUuid(item.performer_id)
         ? await one(
@@ -244,7 +246,7 @@ async function priceLine(item: QuotationItemInput, index: number, day: string): 
               .limit(1)
           )
         : null;
-    if (!item.performer_id) errors[key('performer_id')] = `Please select a performer for ${videoType.name}.`;
+    if (!item.performer_id) errors[key('performer_id')] = `Please select a performer for ${typeRates.name}.`;
     else if (!performer) errors[key('performer_id')] = 'The selected performer is not available.';
   }
 
@@ -252,8 +254,8 @@ async function priceLine(item: QuotationItemInput, index: number, day: string): 
   const customPrice = positiveMoney(item.custom_price);
   if (item.custom_price !== null && item.custom_price !== undefined && item.custom_price !== '' && customPrice === null) {
     errors[key('custom_price')] = 'The price must be more than zero.';
-  } else if (videoType?.customPrice && customPrice === null) {
-    errors[key('custom_price')] = `Please enter the price for ${videoType.name}.`;
+  } else if (typeRates?.customPrice && customPrice === null) {
+    errors[key('custom_price')] = `Please enter the price for ${typeRates.name}.`;
   }
 
   // A service with no selection fields (e.g. Website) is quoted per unit, with no duration
@@ -265,7 +267,7 @@ async function priceLine(item: QuotationItemInput, index: number, day: string): 
   if (Object.keys(errors).length) throw ValidationError.of(errors);
 
   // The rule is looked up even when a price was entered, so the line records the base price it departed from
-  const rule = videoType?.customPrice
+  const rule = typeRates?.customPrice
     ? null
     : await resolveRule(
         service.id,
@@ -366,7 +368,7 @@ async function resolveDuration(
   return { minutes: dec(raw).toDecimalPlaces(2, Decimal.ROUND_HALF_UP), duration: null };
 }
 
-/** The one-line summary stored on a quotation line, e.g. "Video Editing · TJ_10_VE · UGC Video · KV · 2 Minutes · Qty 1" */
+/** The one-line summary stored on a quotation line, e.g. "Video Production · TJ_10_VE · UGC Video · KV · 2 Minutes · Qty 1" */
 export function describeLine(snapshot: LineSnapshot, quantity: number): string {
   const languagesText =
     snapshot.source_language && snapshot.language ? `${snapshot.source_language.name} → ${snapshot.language.name}` : snapshot.language?.name;

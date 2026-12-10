@@ -294,7 +294,7 @@ describe('Quotations', () => {
       const employee = await actingAsRole(ROLE.EMPLOYEE);
       const { body } = await as(employee).get('/api/v1/lookups/quotation-form').expect(200);
 
-      expect(body.data.services).toHaveLength(6);
+      expect(body.data.services).toHaveLength(7);
       const services: Record<string, Record<string, unknown>> = Object.fromEntries(body.data.services.map((s: { slug: string }) => [s.slug, s]));
 
       // Voice over is open to employees...
@@ -304,6 +304,12 @@ describe('Quotations', () => {
       // ...while video editing reserves its editors, and doesn't ask for a language
       expect(services['video-editing'].artists).toEqual([]);
       expect(services['video-editing'].fields).toEqual(['video_type_id']);
+      expect(services['video-editing'].name).toBe('Video Production');
+      // Editing-only Video Editing reserves its editors the same way
+      expect(services['video-edit'].name).toBe('Video Editing');
+      expect(services['video-edit'].artists).toEqual([]);
+      expect(services['video-edit'].fields).toEqual(['video_type_id']);
+      expect(services['video-edit'].flat_video_rate).toBe(true);
 
       // Quoted at a price entered on the quotation
       expect(services['social-media-marketing'].is_quotable).toBe(true);
@@ -327,6 +333,9 @@ describe('Quotations', () => {
       const videoEditing = body.data.services.find((s: { slug: string }) => s.slug === 'video-editing');
       expect(videoEditing.fields).toContain('artist_id');
       expect((videoEditing.artists as { code: string }[]).map((a) => a.code)).toContain('VE_DEMO_001');
+      const editingOnly = body.data.services.find((s: { slug: string }) => s.slug === 'video-edit');
+      expect(editingOnly.fields).toEqual(['artist_id', 'video_type_id']);
+      expect((editingOnly.artists as { code: string }[]).map((a) => a.code)).toContain('SV_14_VE');
 
       await as(admin).get('/api/v1/video-editors').expect(200);
     });

@@ -19,8 +19,10 @@ import {
   SERVICE_SOCIAL_MEDIA,
   SERVICE_SOCIAL_MEDIA_MARKETING,
   SERVICE_VIDEO_EDITING,
+  SERVICE_VIDEO_PRODUCTION,
   SERVICE_VOICE_OVER,
   SERVICE_WEBSITE,
+  VIDEO_EDITING_BASE_RATE,
 } from '../catalog';
 import { flushLookups } from '../cache';
 import { money } from '../decimal';
@@ -91,6 +93,7 @@ const VIDEO_TYPES: [string, number | Record<string, number> | null, PricingUnit]
 ];
 
 const SERVICES: [string, string][] = [
+  [SERVICE_VIDEO_PRODUCTION, 'Video Production'],
   [SERVICE_VIDEO_EDITING, 'Video Editing'],
   [SERVICE_VOICE_OVER, 'Voice Over'],
   [SERVICE_DUBBING, 'Dubbing'],
@@ -129,12 +132,78 @@ export async function ensureAddedServices(): Promise<void> {
   if (added) flushLookups();
 }
 
+/** Both video services reserve the editor choice for coordination (artists.assign) */
+const ARTIST_RESTRICTED = new Set([SERVICE_VIDEO_PRODUCTION, SERVICE_VIDEO_EDITING]);
+
+/**
+ * The original "Video Editing" service became Video Production (same slug, so its quotations and
+ * rules stay linked) and a new editing-only Video Editing service follows it: the same editors, one
+ * standard per-minute rate for every video type. Runs on every deploy (ensureErpDefaults) and before
+ * seedCatalog; a fresh database has no catalog yet and gets both from seedCatalog. Idempotent.
+ */
+export async function ensureVideoEditingService(): Promise<void> {
+  const added = await db.transaction(async (tx) => {
+    const [existing] = await tx.select({ id: services.id }).from(services).where(eq(services.slug, SERVICE_VIDEO_EDITING)).limit(1);
+    if (existing) return false;
+    const [production] = await tx
+      .select({ id: services.id, name: services.name, sortOrder: services.sortOrder })
+      .from(services)
+      .where(eq(services.slug, SERVICE_VIDEO_PRODUCTION))
+      .limit(1);
+    if (!production) return false;
+
+    // Renamed only while it still has its original name, and only if the new name is free
+    if (production.name.toLowerCase() === 'video editing') {
+      const [taken] = await tx.select({ id: services.id }).from(services).where(sql`lower(${services.name}) = 'video production'`).limit(1);
+      if (!taken) await tx.update(services).set({ name: 'Video Production' }).where(eq(services.id, production.id));
+    }
+
+    // Listed right after Video Production
+    await tx
+      .update(services)
+      .set({ sortOrder: sql`${services.sortOrder} + 1` })
+      .where(sql`${services.sortOrder} > ${production.sortOrder}`);
+    const values = {
+      slug: SERVICE_VIDEO_EDITING,
+      fields: DEFAULT_SERVICE_FIELDS[SERVICE_VIDEO_EDITING],
+      artistRestricted: true,
+      sortOrder: production.sortOrder + 1,
+    };
+    // A CRM service already called Video Editing (other than Video Production) is adopted, not duplicated
+    const [byName] = await tx
+      .select({ id: services.id })
+      .from(services)
+      .where(and(sql`lower(${services.name}) = 'video editing'`, sql`${services.id} <> ${production.id}`))
+      .limit(1);
+    const serviceId = byName
+      ? (await tx.update(services).set(values).where(eq(services.id, byName.id)).returning({ id: services.id }))[0].id
+      : (await tx.insert(services).values({ ...values, name: 'Video Editing' }).returning({ id: services.id }))[0].id;
+
+    // Video Production's editors edit too
+    const editors = await tx.select({ artistId: artistServices.artistId }).from(artistServices).where(eq(artistServices.serviceId, production.id));
+    if (editors.length) {
+      await tx
+        .insert(artistServices)
+        .values(editors.map(({ artistId }) => ({ artistId, serviceId })))
+        .onConflictDoNothing();
+    }
+    await tx.insert(pricingRules).values({
+      serviceId,
+      name: 'Video Editing — standard rate',
+      unit: 'per_minute',
+      basePrice: money(VIDEO_EDITING_BASE_RATE),
+    });
+    return true;
+  });
+  if (added) flushLookups();
+}
+
 /** A service by slug; an existing CRM service with the same name is adopted rather than duplicated */
 async function ensureService(slug: string, name: string, order: number): Promise<string> {
   const [bySlug] = await db.select({ id: services.id }).from(services).where(eq(services.slug, slug)).limit(1);
   if (bySlug) return bySlug.id;
 
-  const defaults = { fields: DEFAULT_SERVICE_FIELDS[slug] ?? [], artistRestricted: slug === SERVICE_VIDEO_EDITING, sortOrder: order };
+  const defaults = { fields: DEFAULT_SERVICE_FIELDS[slug] ?? [], artistRestricted: ARTIST_RESTRICTED.has(slug), sortOrder: order };
   const [byName] = await db.select({ id: services.id, fields: services.fields }).from(services).where(sql`lower(${services.name}) = ${name.toLowerCase()}`).limit(1);
   if (byName) {
     await db
@@ -167,11 +236,13 @@ async function ensureRule(values: typeof pricingRules.$inferInsert): Promise<voi
 }
 
 /**
- * The six services and Voice Tunes India's real catalog: languages, voice over / dubbing artists with
+ * The seven services and Voice Tunes India's real catalog: languages, voice over / dubbing artists with
  * their per-minute rates, and the video editors, performers and video types with their rates.
  * Idempotent: nothing already present is overwritten, so admin edits survive a re-run.
  */
 export async function seedCatalog(): Promise<void> {
+  // First, so the old "Video Editing" isn't adopted by name as the new editing-only service
+  await ensureVideoEditingService();
   const serviceIds = new Map<string, string>();
   for (const [order, [slug, name]] of SERVICES.entries()) serviceIds.set(slug, await ensureService(slug, name, order + 1));
 
@@ -188,13 +259,19 @@ export async function seedCatalog(): Promise<void> {
       .onConflictDoUpdate({ target: durations.minutes, set: { label, sortOrder: order + 1 } });
   }
 
-  // ── Video editing: editors, performers, video types and their rates
+  // ── Video production: editors, performers, video types and their rates
+  const videoProduction = serviceIds.get(SERVICE_VIDEO_PRODUCTION)!;
   const videoEditing = serviceIds.get(SERVICE_VIDEO_EDITING)!;
   for (const [code, name] of VIDEO_EDITORS) {
     await db.insert(artists).values({ code, name }).onConflictDoNothing();
     const [artist] = await db.select({ id: artists.id }).from(artists).where(eq(artists.code, code)).limit(1);
-    await db.insert(artistServices).values({ artistId: artist.id, serviceId: videoEditing }).onConflictDoNothing();
+    await db
+      .insert(artistServices)
+      .values([videoProduction, videoEditing].map((serviceId) => ({ artistId: artist.id, serviceId })))
+      .onConflictDoNothing();
   }
+  // Video editing prices every video type at one rate
+  await ensureRule({ serviceId: videoEditing, name: 'Video Editing — standard rate', unit: 'per_minute', basePrice: money(VIDEO_EDITING_BASE_RATE) });
 
   await db
     .insert(performers)
@@ -215,7 +292,7 @@ export async function seedCatalog(): Promise<void> {
     const prices: [string | null, number][] = perPerformer ? Object.entries(rate) : [[null, rate]];
     for (const [performerCode, price] of prices) {
       await ensureRule({
-        serviceId: videoEditing,
+        serviceId: videoProduction,
         videoTypeId: videoType.id,
         performerId: performerCode ? (performerIds.get(performerCode) ?? null) : null,
         name: `${name} — ${performerCode ?? 'standard rate'}`,

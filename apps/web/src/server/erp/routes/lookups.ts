@@ -17,7 +17,7 @@ import {
 } from '../../db/schema';
 import { isSuperRole } from '../../lib/erpPermissions';
 import { LOOKUPS_KEY, remember } from '../cache';
-import { isQuotable, quotationFields, restrictsArtistSelection, serviceStatus, SERVICE_DUBBING, SERVICE_VIDEO_EDITING, SERVICE_VOICE_OVER } from '../catalog';
+import { flatVideoRate, isQuotable, quotationFields, restrictsArtistSelection, serviceStatus, SERVICE_DUBBING, SERVICE_VIDEO_PRODUCTION, SERVICE_VOICE_OVER } from '../catalog';
 import { erpUser, type ErpUser } from '../context';
 import { money } from '../decimal';
 import { forbidden } from '../errors';
@@ -55,6 +55,8 @@ async function buildQuotationForm(): Promise<Record<string, unknown>> {
         // True = only artists.assign holders may choose this artist
         artist_restricted: restrictsArtistSelection(service),
         fields: quotationFields(service),
+        // True = one rate for every video type, with no performer (Video Editing)
+        flat_video_rate: flatVideoRate(service),
         artists: artistRows
           .filter((artist) => linked.has(artist.id))
           // Empty language_ids = the artist is offered for every language
@@ -176,7 +178,7 @@ async function artistsFor(user: ErpUser, slug: string | null) {
 router.get('/artists', async (req, res) => {
   res.json(await artistsFor(erpUser(req), typeof req.query.service === 'string' ? req.query.service : null));
 });
-router.get('/video-editors', async (req, res) => res.json(await artistsFor(erpUser(req), SERVICE_VIDEO_EDITING)));
+router.get('/video-editors', async (req, res) => res.json(await artistsFor(erpUser(req), SERVICE_VIDEO_PRODUCTION)));
 router.get('/voice-artists', async (req, res) => res.json(await artistsFor(erpUser(req), SERVICE_VOICE_OVER)));
 router.get('/dubbing-artists', async (req, res) => res.json(await artistsFor(erpUser(req), SERVICE_DUBBING)));
 
