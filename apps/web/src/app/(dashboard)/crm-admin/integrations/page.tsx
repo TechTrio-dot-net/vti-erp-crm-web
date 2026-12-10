@@ -94,6 +94,14 @@ function Integrations() {
     },
     onError: (err: Error) => { toast.error(err.message); refresh(); },
   });
+  const repeatsToLeads = useMutation({
+    mutationFn: (id: string) => api<{ imported: number; error: number }>(`/integrations/sources/${id}/repeats-to-leads`, { method: "POST" }),
+    onSuccess: (r) => {
+      toast.success(`${r.imported} repeat enquir${r.imported === 1 ? "y" : "ies"} given out as new leads`, { description: r.error ? `${r.error} failed — see failed rows` : undefined });
+      refresh();
+    },
+    onError: (err: Error) => { toast.error(err.message); refresh(); },
+  });
   const update = useMutation({
     mutationFn: ({ id, body }: { id: string; body: object }) => api(`/integrations/sources/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
     onSuccess: refresh,
@@ -155,7 +163,22 @@ function Integrations() {
                 </div>
                 <div className="grid grid-cols-3 gap-2 text-center">
                   <div className="bg-muted/40 rounded-lg py-2"><p className="font-bold tabular-nums">{s.imported}</p><p className="text-[11px] text-muted-foreground">leads created</p></div>
-                  <div className="bg-muted/40 rounded-lg py-2"><p className="font-bold tabular-nums">{s.duplicates}</p><p className="text-[11px] text-muted-foreground">repeat enquiries</p></div>
+                  <div className="bg-muted/40 rounded-lg py-2">
+                    <p className="font-bold tabular-nums">{s.duplicates}</p><p className="text-[11px] text-muted-foreground">repeat enquiries</p>
+                    {s.duplicates > 0 && (
+                      <button
+                        type="button"
+                        className="mt-1 text-[11px] font-semibold text-primary underline-offset-2 hover:underline disabled:opacity-50"
+                        disabled={repeatsToLeads.isPending}
+                        onClick={() => {
+                          const to = s.team.length ? s.team.map((t) => t.name).join(", ") : "the online BDMs";
+                          if (confirm(`Give ${s.duplicates} repeat enquir${s.duplicates === 1 ? "y" : "ies"} to ${to} as new leads? The earlier leads stay with their current BDM.`)) repeatsToLeads.mutate(s.id);
+                        }}
+                      >
+                        {repeatsToLeads.isPending && repeatsToLeads.variables === s.id ? "Giving out…" : "Give as new leads"}
+                      </button>
+                    )}
+                  </div>
                   <div className="bg-muted/40 rounded-lg py-2"><p className={`font-bold tabular-nums ${s.errors ? "text-red-600" : ""}`}>{s.errors}</p><p className="text-[11px] text-muted-foreground">failed rows</p></div>
                 </div>
                 <div className="rounded-lg border border-border/60 px-3 py-2 flex items-start gap-2 text-sm">

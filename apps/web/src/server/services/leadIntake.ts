@@ -32,7 +32,21 @@ export interface IntakeInput {
   leaveUnassigned?: boolean;
   /** Old rows from before the source was connected: don't bump repeat leads or notify per lead */
   history?: boolean;
+  /**
+   * A number that already has an open lead still gets a new lead, routed like any new lead from this source
+   * (its team, not the earlier lead's BDM). The earlier lead is left with its owner and gets a note. Used for
+   * Google Sheet and Meta enquiries.
+   */
+  repeatAsNewLead?: boolean;
+  /**
+   * With repeatAsNewLead: an admin is handing over a recorded repeat enquiry, so it always becomes a new lead
+   * and the earlier lead, which already has its repeat-enquiry note, is left as it is
+   */
+  handOver?: boolean;
 }
+
+/** A repeat from the same source within this long of the open lead is the same enquiry sent twice */
+export const SAME_ENQUIRY_MS = 24 * 60 * 60 * 1000;
 
 export type IntakeResult =
   | { status: 'created'; leadId: string; assignedTo: string | null }
@@ -42,6 +56,7 @@ export type IntakeResult =
  * Single entry point for every new lead — Add Inquiry, Google Sheet rows and Meta leads.
  * A repeat enquiry from a mobile number that already has an open lead does not create a second lead: the
  * original gets a note and is due for follow-up now, so one customer is never called by two people.
+ * With repeatAsNewLead (sheet and Meta enquiries) it becomes a new lead for the source's team instead.
  */
 export async function intakeLead(input: IntakeInput): Promise<IntakeResult> {
   const name = input.name?.trim();
@@ -52,14 +67,26 @@ export async function intakeLead(input: IntakeInput): Promise<IntakeResult> {
   const result = await db.transaction(async (tx) => {
     const [existing] = phoneNormalized
       ? await tx
-          .select({ id: leads.id, assignedTo: leads.assignedTo })
+          .select({ id: leads.id, assignedTo: leads.assignedTo, sourceId: leads.sourceId, createdAt: leads.createdAt })
           .from(leads)
           .where(and(eq(leads.phoneNormalized, phoneNormalized), notInArray(leads.stage, [...CLOSED_STAGES])))
           .orderBy(desc(leads.createdAt))
           .limit(1)
       : [];
 
-    if (existing) {
+    // The same form sent twice (e.g. in two tabs) within a day is one enquiry, not a repeat
+    const sameEnquiry =
+      !input.handOver && !!existing && !!input.sourceId && existing.sourceId === input.sourceId && Date.now() - existing.createdAt.getTime() < SAME_ENQUIRY_MS;
+    if (existing && input.repeatAsNewLead && !sameEnquiry) {
+      if (!input.handOver) {
+        const stamp = new Date().toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' });
+        const via = input.campaign || input.source;
+        await tx
+          .update(leads)
+          .set({ notes: sql`concat_ws(E'\n', ${leads.notes}, ${`[${stamp}] Enquired again${via ? ` via ${via}` : ''}; given out as a new lead`}::text)` })
+          .where(eq(leads.id, existing.id));
+      }
+    } else if (existing) {
       const stamp = (input.history && input.createdAt ? input.createdAt : new Date()).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' });
       const detail = [input.campaign && `campaign: ${input.campaign}`, input.source && `source: ${input.source}`].filter(Boolean).join(', ');
       await tx
@@ -90,7 +117,8 @@ export async function intakeLead(input: IntakeInput): Promise<IntakeResult> {
         externalId: input.externalId ?? null,
         serviceId: input.serviceId ?? null,
         service: input.service?.trim() || null,
-        notes: input.notes?.trim() || null,
+        notes:
+          [existing && 'Repeat enquiry: this number already has an open lead in the CRM.', input.notes?.trim()].filter(Boolean).join('\n') || null,
         estimatedValue: input.estimatedValue ?? 0,
         isManual: !!input.isManual,
         stage: 'AWARENESS',
@@ -106,7 +134,8 @@ export async function intakeLead(input: IntakeInput): Promise<IntakeResult> {
       return { status: 'created' as const, leadId: lead.id, assignedTo: null };
     }
     let note: string | undefined;
-    if (!assignedTo && phoneNormalized) {
+    // A repeat handed out as a new lead follows the source's routing, not the earlier lead's BDM
+    if (!assignedTo && phoneNormalized && !existing) {
       // Same person for the same customer: a number that was a lead before (now won or lost) goes back to
       // the BDM who handled it, if they are still active, instead of to whoever is next in turn
       const previous = await tx.execute<{ id: string }>(sql`

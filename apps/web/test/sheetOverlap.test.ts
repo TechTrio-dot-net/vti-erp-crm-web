@@ -29,7 +29,7 @@ describe('Google Sheet with the old CRM alongside', () => {
       SELECT l.company_name AS name, u.username AS owner, coalesce(l.external_id LIKE 'legacy-crm:%', false) AS legacy
       FROM leads l LEFT JOIN users u ON u.id = l.assigned_to ORDER BY l.company_name`)).rows;
 
-  it('imports only new rows, adds repeats to the open lead, and folds the same enquiry into the old CRM lead', async () => {
+  it('imports only new rows, gives repeats out as new leads, and folds the same enquiry into the old CRM lead', async () => {
     const admin = await actingAsRole('SUPER_ADMIN');
     const hasti = await actingAsRole('SALES', { username: 'hasti' });
     const krishna = await actingAsRole('SALES', { username: 'krishna' });
@@ -42,7 +42,7 @@ describe('Google Sheet with the old CRM alongside', () => {
     await syncSource(await source());
     expect((await all()).map((l) => l.name)).toEqual(['Old CRM customer']); // nothing old imported
 
-    // A repeat enquiry from Hasti's customer, in another tab, and a genuinely new one
+    // A repeat enquiry from Hasti's customer (a new lead for the sheet's BDMs), and a genuinely new one
     tabs['5'].push('Same customer again,+91 98000 00077');
     tabs['0'].push('New customer,9800000099');
     tabs['5'].push('New customer,9800000099'); // the same person filled the form in two tabs
@@ -50,7 +50,11 @@ describe('Google Sheet with the old CRM alongside', () => {
     expect(await all()).toEqual([
       { name: 'New customer', owner: 'krishna', legacy: false },
       { name: 'Old CRM customer', owner: 'hasti', legacy: true },
+      { name: 'Same customer again', owner: 'krishna', legacy: false },
     ]);
+    // Hasti's lead stays with her, noted
+    const [hastis] = await db.select().from(leads).where(sql`${leads.externalId} = 'legacy-crm:1'`);
+    expect(hastis.notes).toContain('given out as a new lead');
 
     // Krishna already called the new customer; then the old CRM logs the same enquiry for Diya
     const diya = await actingAsRole('SALES', { username: 'diya' });
@@ -61,6 +65,7 @@ describe('Google Sheet with the old CRM alongside', () => {
     expect(await all()).toEqual([
       { name: 'New customer (old CRM)', owner: 'diya', legacy: true },
       { name: 'Old CRM customer', owner: 'hasti', legacy: true },
+      { name: 'Same customer again', owner: 'krishna', legacy: false },
     ]);
     const moved = await db.execute<{ n: number }>(sql`SELECT count(*)::int AS n FROM lead_followups WHERE note = 'Call tomorrow' AND lead_id = (SELECT id FROM leads WHERE external_id = 'legacy-crm:2')`);
     expect(moved.rows[0].n).toBe(1); // Krishna's call is kept on the merged lead

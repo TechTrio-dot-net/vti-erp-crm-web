@@ -448,6 +448,30 @@ router.post('/sources/:id/sync', async (req, res) => {
   }
 });
 
+/**
+ * Repeat enquiries recorded before they became new leads: each is handed out now as a new lead for the
+ * source's team (its earlier lead keeps its owner). Old rows imported from history stay repeats.
+ */
+router.post('/sources/:id/repeats-to-leads', async (req, res) => {
+  try {
+    const [source] = await db.select().from(leadSources).where(eq(leadSources.id, req.params.id as string)).limit(1);
+    if (!source) return res.status(404).json({ message: 'Source not found' });
+    const rows = await db
+      .select()
+      .from(leadImports)
+      .where(and(eq(leadImports.sourceId, source.id), eq(leadImports.status, 'duplicate')))
+      .orderBy(leadImports.receivedAt);
+    const summary = { imported: 0, duplicate: 0, error: 0, skipped: 0 };
+    for (const row of rows) {
+      await db.delete(leadImports).where(eq(leadImports.id, row.id));
+      summary[await importRow(source, row.raw, row.externalId, { requeue: true })]++;
+    }
+    res.json(summary);
+  } catch (err) {
+    sendError(res, err, 'Could not hand out the repeat enquiries');
+  }
+});
+
 // ─── Imported rows: Real Time Data & Verify Data ───────────────────────────────────────────────────────────────
 
 router.get('/imports', async (req, res) => {

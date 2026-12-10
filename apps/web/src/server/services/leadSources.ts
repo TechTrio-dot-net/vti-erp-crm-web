@@ -101,7 +101,14 @@ export async function importRow(
   source: LeadSource,
   raw: Record<string, unknown>,
   externalId?: string,
-  options: { assignTo?: string | null; leaveUnassigned?: boolean; history?: boolean; onCreated?: (assignedTo: string | null) => void } = {}
+  options: {
+    assignTo?: string | null;
+    leaveUnassigned?: boolean;
+    history?: boolean;
+    /** A row recorded as a repeat enquiry, handed out again: its earlier lead already has the note */
+    requeue?: boolean;
+    onCreated?: (assignedTo: string | null) => void;
+  } = {}
 ): Promise<ImportOutcome> {
   const fields = mapLeadFields(raw);
   const extId = externalId || fields.externalId || fallbackExternalId(raw);
@@ -139,6 +146,9 @@ export async function importRow(
       assignTo: options.assignTo ?? null,
       leaveUnassigned: options.leaveUnassigned,
       history: options.history,
+      // A repeat enquiry is a new lead for this source's team; old rows from history stay repeats
+      repeatAsNewLead: !options.history,
+      handOver: options.requeue,
     });
     await db
       .update(leadImports)
