@@ -17,7 +17,7 @@ import { HttpError, isUuid } from '../lib/http';
 import { itemDeadline, syncProjectFromTasks } from '../lib/projectSync';
 import { emitKanbanUpdated } from '../lib/realtime';
 import { background } from '../lib/background';
-import { notifyUsers } from './activityService';
+import { notifyMany, notifyUsers } from './activityService';
 import { STEP_LABELS, orderSteps, stepTaskTitle } from '../../lib/projectWorkflow';
 import {
   BDM_ROLES,
@@ -169,7 +169,13 @@ export async function recordActivity(
     extra?: Record<string, unknown>;
   }
 ): Promise<void> {
-  await conn.insert(activities).values({
+  await recordActivities(conn, [entry]);
+}
+
+/** recordActivity for many entries: one INSERT instead of one per entry */
+export async function recordActivities(conn: Conn, entries: Array<Parameters<typeof recordActivity>[1]>): Promise<void> {
+  if (!entries.length) return;
+  await conn.insert(activities).values(entries.map((entry) => ({
     projectId: entry.projectId,
     action: entry.action,
     entityType: entry.task ? 'TASK' : 'PROJECT',
@@ -186,7 +192,7 @@ export async function recordActivity(
       ...(entry.fileIds?.length && { fileIds: entry.fileIds }),
       ...entry.extra,
     },
-  });
+  })));
 }
 
 /** Notifications go out after the response; a failure is logged, never surfaced */
@@ -236,6 +242,25 @@ async function earlierStepsDone(conn: Conn, task: { projectId: string | null; wo
 }
 
 /**
+ * earlierStepsDone for many tasks of one project: loads the step order and every step task's status once,
+ * then answers in memory (instead of two queries per task).
+ */
+async function stepGate(conn: Conn, projectId: string): Promise<(task: { workflowStep: string | null; itemNo: number | null }) => boolean> {
+  const [project] = await conn.select({ workflow: projects.workflow }).from(projects).where(eq(projects.id, projectId)).limit(1);
+  const order = orderSteps(project?.workflow ?? []).map((s) => s.key);
+  const rows = await conn
+    .select({ step: tasks.workflowStep, itemNo: sql<number>`coalesce(${tasks.itemNo}, 1)`, status: tasks.status })
+    .from(tasks)
+    .where(and(eq(tasks.projectId, projectId), sql`${tasks.workflowStep} IS NOT NULL`));
+  return (task) => {
+    const before = new Set(order.slice(0, Math.max(0, order.indexOf(task.workflowStep ?? ''))));
+    if (!before.size) return true;
+    const itemNo = task.itemNo ?? 1;
+    return rows.every((r) => !before.has(r.step!) || Number(r.itemNo) !== itemNo || r.status === 'COMPLETED');
+  };
+}
+
+/**
  * Assigned tasks still waiting (Backlog) whose earlier stages are all done become ready (To Do). The project sync
  * readies later steps; this also covers a first stage that was assigned, or became first when a stage was skipped.
  */
@@ -244,10 +269,11 @@ async function readyAssignedTasks(projectId: string): Promise<void> {
     .select({ id: tasks.id, projectId: tasks.projectId, workflowStep: tasks.workflowStep, itemNo: tasks.itemNo })
     .from(tasks)
     .where(and(eq(tasks.projectId, projectId), eq(tasks.status, 'BACKLOG'), sql`${tasks.assignedTo} IS NOT NULL`, sql`${tasks.workflowStep} IS NOT NULL`));
-  for (const t of waiting) {
-    if (await earlierStepsDone(db, t)) {
-      await db.update(tasks).set({ status: 'TO_DO', updatedAt: new Date() }).where(and(eq(tasks.id, t.id), eq(tasks.status, 'BACKLOG')));
-    }
+  if (!waiting.length) return;
+  const isReady = await stepGate(db, projectId);
+  const ready = waiting.filter(isReady).map((t) => t.id);
+  if (ready.length) {
+    await db.update(tasks).set({ status: 'TO_DO', updatedAt: new Date() }).where(and(inArray(tasks.id, ready), eq(tasks.status, 'BACKLOG')));
   }
 }
 
@@ -371,47 +397,48 @@ export async function assignStep(viewer: Viewer, projectId: string, input: Assig
       .where(and(eq(tasks.projectId, projectId), eq(tasks.workflowStep, step), inArray(sql`coalesce(${tasks.itemNo}, 1)`, itemNos)))
       .for('update');
 
+    // Earlier stages aren't touched below, so one snapshot answers "is this item ready?" for every item
+    const isReady = await stepGate(tx, projectId);
+    const set = {
+      assignedTo: assignee.id,
+      assignedAt: now,
+      assignedBy: viewer.id,
+      productionRole: assignee.role,
+      ...(priority && { priority }),
+      ...(deadline !== undefined && { deadline }),
+      ...(instructions !== undefined && { description: instructions }),
+      ...(details && { details }),
+      updatedAt: now,
+    };
+    // Collected per item, then written with one INSERT and one UPDATE per status instead of one query per item
+    const inserts: Array<typeof tasks.$inferInsert & { itemNo: number }> = [];
+    const updates: Array<{ itemNo: number; id: string; title: string; status: TaskStatus; previous: string | null }> = [];
+
     for (const itemNo of itemNos) {
       const ofItem = stepTasks.filter((t) => (t.itemNo ?? 1) === itemNo);
       if (ofItem.some((t) => t.assignedTo === assignee.id)) {
         throw new HttpError(409, `${assignee.name} already has ${stepTaskTitle(step, itemNo, itemCount, project.itemLabel)}`);
       }
-      const set = {
-        assignedTo: assignee.id,
-        assignedAt: now,
-        assignedBy: viewer.id,
-        productionRole: assignee.role,
-        ...(priority && { priority }),
-        ...(deadline !== undefined && { deadline }),
-        ...(instructions !== undefined && { description: instructions }),
-        ...(details && { details }),
-        updatedAt: now,
-      };
 
       if (asExtra) {
         if (ofItem.length && ofItem.every((t) => t.status === 'COMPLETED')) {
           throw new HttpError(400, `${stepTaskTitle(step, itemNo, itemCount, project.itemLabel)} is already completed`);
         }
         const base = stepTaskTitle(step, itemNo, itemCount, project.itemLabel);
-        const ready = await earlierStepsDone(tx, { projectId, workflowStep: step, itemNo });
-        const [created] = await tx
-          .insert(tasks)
-          .values({
-            projectId,
-            title: `${base} · ${PRODUCTION_ROLE_LABELS[assignee.role] ?? assignee.role}`,
-            workflowStep: step,
-            itemNo,
-            status: ready ? 'TO_DO' : 'BACKLOG',
-            position: (ofItem[0]?.position ?? itemNo * 100) + 0.5,
-            deadline: deadline ?? ofItem[0]?.deadline ?? itemDeadline(project, itemNo),
-            priority: priority ?? ofItem[0]?.priority ?? 'MEDIUM',
-            description: instructions ?? ofItem[0]?.description ?? null,
-            details: details ?? ofItem[0]?.details ?? {},
-            createdBy: viewer.id,
-            ...set,
-          })
-          .returning({ id: tasks.id, title: tasks.title });
-        assigned.push({ ...created, previous: null });
+        inserts.push({
+          projectId,
+          title: `${base} · ${PRODUCTION_ROLE_LABELS[assignee.role] ?? assignee.role}`,
+          workflowStep: step,
+          itemNo,
+          status: isReady({ workflowStep: step, itemNo }) ? 'TO_DO' : 'BACKLOG',
+          position: (ofItem[0]?.position ?? itemNo * 100) + 0.5,
+          deadline: deadline ?? ofItem[0]?.deadline ?? itemDeadline(project, itemNo),
+          priority: priority ?? ofItem[0]?.priority ?? 'MEDIUM',
+          description: instructions ?? ofItem[0]?.description ?? null,
+          details: details ?? ofItem[0]?.details ?? {},
+          createdBy: viewer.id,
+          ...set,
+        });
         continue;
       }
 
@@ -419,43 +446,54 @@ export async function assignStep(viewer: Viewer, projectId: string, input: Assig
       const main = ofItem.find((t) => t.productionRole === rule.role) ?? ofItem.find((t) => !t.productionRole && t.assignedTo === null);
       if (main?.status === 'COMPLETED') throw new HttpError(400, `${main.title} is already completed`);
       if (main) {
-        const ready = main.status === 'BACKLOG' && (await earlierStepsDone(tx, main));
+        const ready = main.status === 'BACKLOG' && isReady(main);
         // A task taken from someone mid-session goes back to ready, so the new person starts their own session
         const status: TaskStatus = ready ? 'TO_DO' : main.status === 'IN_PROGRESS' && main.assignedTo ? 'TO_DO' : main.status;
-        await tx.update(tasks).set({ ...set, status }).where(eq(tasks.id, main.id));
-        assigned.push({ id: main.id, title: main.title, previous: main.assignedTo });
+        updates.push({ itemNo, id: main.id, title: main.title, status, previous: main.assignedTo });
       } else {
-        const ready = await earlierStepsDone(tx, { projectId, workflowStep: step, itemNo });
-        const [created] = await tx
-          .insert(tasks)
-          .values({
-            projectId,
-            title: stepTaskTitle(step, itemNo, itemCount, project.itemLabel),
-            workflowStep: step,
-            itemNo,
-            status: ready ? 'TO_DO' : 'BACKLOG',
-            position: itemNo * 100,
-            deadline: deadline ?? itemDeadline(project, itemNo),
-            priority: priority ?? 'MEDIUM',
-            description: instructions ?? null,
-            details: details ?? {},
-            createdBy: viewer.id,
-            ...set,
-          })
-          .returning({ id: tasks.id, title: tasks.title });
-        assigned.push({ ...created, previous: null });
+        inserts.push({
+          projectId,
+          title: stepTaskTitle(step, itemNo, itemCount, project.itemLabel),
+          workflowStep: step,
+          itemNo,
+          status: isReady({ workflowStep: step, itemNo }) ? 'TO_DO' : 'BACKLOG',
+          position: itemNo * 100,
+          deadline: deadline ?? itemDeadline(project, itemNo),
+          priority: priority ?? 'MEDIUM',
+          description: instructions ?? null,
+          details: details ?? {},
+          createdBy: viewer.id,
+          ...set,
+        });
       }
     }
 
-    for (const t of assigned) {
-      await recordActivity(tx, {
+    const byStatus = new Map<TaskStatus, string[]>();
+    for (const u of updates) byStatus.set(u.status, (byStatus.get(u.status) ?? []).concat(u.id));
+    for (const [status, ids] of byStatus) await tx.update(tasks).set({ ...set, status }).where(inArray(tasks.id, ids));
+    const created = inserts.length
+      ? await tx.insert(tasks).values(inserts).returning({ id: tasks.id, title: tasks.title, itemNo: tasks.itemNo })
+      : [];
+
+    // Keep item order for the activity log, notifications and the response
+    const byItem = new Map<number, { id: string; title: string; previous: string | null }>();
+    for (const c of created) byItem.set(c.itemNo ?? 1, { id: c.id, title: c.title, previous: null });
+    for (const u of updates) byItem.set(u.itemNo, { id: u.id, title: u.title, previous: u.previous });
+    for (const itemNo of itemNos) {
+      const t = byItem.get(itemNo);
+      if (t) assigned.push(t);
+    }
+
+    await recordActivities(
+      tx,
+      assigned.map((t) => ({
         projectId,
         action: t.previous ? 'task_reassigned' : 'task_assigned',
         actor,
         task: { id: t.id, title: t.title, workflowStep: step },
         extra: { assignedTo: assignee.id, assigneeName: assignee.name, assigneeRole: assignee.role, previousAssignee: t.previous },
-      });
-    }
+      }))
+    );
   }).catch((err) => {
     if ((err as { cause?: { code?: string } }).cause?.code === '23505' || (err as { code?: string }).code === '23505') {
       throw new HttpError(409, `${assignee.name} is already assigned to this stage`);
@@ -467,24 +505,34 @@ export async function assignStep(viewer: Viewer, projectId: string, input: Assig
 
   notifyLater('assignment', async () => {
     const editing = step === 'video_edit' || step === 'audio_edit' || step === 'mixing';
-    for (const t of assigned) {
-      await notifyUsers([assignee.id], {
-        title: editing ? 'Editing task assigned' : 'New task assigned',
-        body: `${actor.name} assigned you "${t.title}" in ${project.name}`,
-        type: 'task-assigned',
-        link: taskLink(t.id),
-        dedupeKey: `assigned:${t.id}:${assignee.id}:${now.getTime()}`,
-      });
-      if (t.previous && t.previous !== assignee.id) {
-        await notifyUsers([t.previous], {
-          title: 'Task reassigned',
-          body: `"${t.title}" in ${project.name} was reassigned to ${assignee.name}`,
-          type: 'task-reassigned',
-          link: '/production',
-          dedupeKey: `unassigned:${t.id}:${t.previous}:${now.getTime()}`,
-        });
-      }
-    }
+    await notifyMany(
+      assigned.flatMap((t) => [
+        {
+          userIds: [assignee.id],
+          notification: {
+            title: editing ? 'Editing task assigned' : 'New task assigned',
+            body: `${actor.name} assigned you "${t.title}" in ${project.name}`,
+            type: 'task-assigned',
+            link: taskLink(t.id),
+            dedupeKey: `assigned:${t.id}:${assignee.id}:${now.getTime()}`,
+          },
+        },
+        ...(t.previous && t.previous !== assignee.id
+          ? [
+              {
+                userIds: [t.previous],
+                notification: {
+                  title: 'Task reassigned',
+                  body: `"${t.title}" in ${project.name} was reassigned to ${assignee.name}`,
+                  type: 'task-reassigned',
+                  link: '/production',
+                  dedupeKey: `unassigned:${t.id}:${t.previous}:${now.getTime()}`,
+                },
+              },
+            ]
+          : []),
+      ])
+    );
   });
 
   return { taskIds: assigned.map((t) => t.id) };
@@ -665,25 +713,48 @@ export async function setItemDeadlines(viewer: Viewer, projectId: string, input:
   const next = { ...project.itemDeadlines };
   const touched: Array<{ id: string; title: string; assignedTo: string | null; deadline: Date | null }> = [];
   await db.transaction(async (tx) => {
+    // Work out each item's old and new delivery date first, so its tasks can be read in one query
+    const moved: Array<{ itemNo: number; before: Date | null; after: Date | null }> = [];
     for (const [itemNo, value] of changes) {
       const before = itemDeadline(project, itemNo);
       if (value) next[String(itemNo)] = value.toISOString();
       else delete next[String(itemNo)];
       const after = itemDeadline({ endDate: project.endDate, itemDeadlines: next }, itemNo);
       if ((before?.getTime() ?? null) === (after?.getTime() ?? null)) continue;
-      const rows = await tx
-        .select({ id: tasks.id, title: tasks.title, deadline: tasks.deadline, assignedTo: tasks.assignedTo, workflowStep: tasks.workflowStep })
-        .from(tasks)
-        .where(and(eq(tasks.projectId, projectId), sql`${tasks.workflowStep} IS NOT NULL`, sql`coalesce(${tasks.itemNo}, 1) = ${itemNo}`, sql`${tasks.status} <> 'COMPLETED'`))
-        .for('update');
+      moved.push({ itemNo, before, after });
+    }
+    const rows = moved.length
+      ? await tx
+          .select({ id: tasks.id, title: tasks.title, deadline: tasks.deadline, assignedTo: tasks.assignedTo, itemNo: sql<number>`coalesce(${tasks.itemNo}, 1)` })
+          .from(tasks)
+          .where(
+            and(
+              eq(tasks.projectId, projectId),
+              sql`${tasks.workflowStep} IS NOT NULL`,
+              inArray(sql`coalesce(${tasks.itemNo}, 1)`, moved.map((m) => m.itemNo)),
+              sql`${tasks.status} <> 'COMPLETED'`
+            )
+          )
+          .for('update')
+      : [];
+
+    // Tasks moving to the same date share one UPDATE
+    const byDeadline = new Map<number | null, { after: Date | null; ids: string[] }>();
+    const entries: Array<Parameters<typeof recordActivity>[1]> = [];
+    for (const { itemNo, before, after } of moved) {
       const follow = rows.filter(
-        (t) => !t.deadline || (before && t.deadline.getTime() === before.getTime()) || (after && t.deadline.getTime() > after.getTime())
+        (t) =>
+          Number(t.itemNo) === itemNo &&
+          (!t.deadline || (before && t.deadline.getTime() === before.getTime()) || (after && t.deadline.getTime() > after.getTime()))
       );
       if (follow.length) {
-        await tx.update(tasks).set({ deadline: after, updatedAt: new Date() }).where(inArray(tasks.id, follow.map((t) => t.id)));
+        const key = after?.getTime() ?? null;
+        const group = byDeadline.get(key) ?? { after, ids: [] };
+        group.ids.push(...follow.map((t) => t.id));
+        byDeadline.set(key, group);
         touched.push(...follow.map((t) => ({ id: t.id, title: t.title, assignedTo: t.assignedTo, deadline: after })));
       }
-      await recordActivity(tx, {
+      entries.push({
         projectId,
         action: 'item_deadline_changed',
         actor,
@@ -696,22 +767,30 @@ export async function setItemDeadlines(viewer: Viewer, projectId: string, input:
         },
       });
     }
+    for (const { after, ids } of byDeadline.values()) {
+      await tx.update(tasks).set({ deadline: after, updatedAt: new Date() }).where(inArray(tasks.id, ids));
+    }
+    await recordActivities(tx, entries);
     await tx.update(projects).set({ itemDeadlines: next, updatedAt: new Date() }).where(eq(projects.id, projectId));
   });
   emitKanbanUpdated({ projectId });
 
   notifyLater('item deadlines', async () => {
     const stamp = Date.now();
-    for (const t of touched) {
-      if (!t.assignedTo || t.assignedTo === viewer.id) continue;
-      await notifyUsers([t.assignedTo], {
-        title: 'Deadline changed',
-        body: `"${t.title}" in ${project.name} is now due ${t.deadline ? t.deadline.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' }) : 'with no deadline'}`,
-        type: 'task-deadline',
-        link: taskLink(t.id),
-        dedupeKey: `deadline:${t.id}:${stamp}`,
-      });
-    }
+    await notifyMany(
+      touched
+        .filter((t) => t.assignedTo && t.assignedTo !== viewer.id)
+        .map((t) => ({
+          userIds: [t.assignedTo!],
+          notification: {
+            title: 'Deadline changed',
+            body: `"${t.title}" in ${project.name} is now due ${t.deadline ? t.deadline.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' }) : 'with no deadline'}`,
+            type: 'task-deadline',
+            link: taskLink(t.id),
+            dedupeKey: `deadline:${t.id}:${stamp}`,
+          },
+        }))
+    );
   });
   return { updatedTasks: touched.length };
 }
@@ -1022,15 +1101,18 @@ async function notifyScriptReady(task: TaskRow, submissionId: string, actor: Act
         project.itemCount > 1 ? sql`coalesce(${tasks.itemNo}, 1) = ${task.itemNo ?? 1}` : undefined
       )
     );
-  for (const t of rows) {
-    await notifyUsers([t.assignedTo!], {
-      title: 'Approved script ready',
-      body: `${actor.name} approved the script for "${t.title}" in ${project.name}`,
-      type: 'script-ready',
-      link: taskLink(t.id),
-      dedupeKey: `script-ready:${submissionId}:${t.id}`,
-    });
-  }
+  await notifyMany(
+    rows.map((t) => ({
+      userIds: [t.assignedTo!],
+      notification: {
+        title: 'Approved script ready',
+        body: `${actor.name} approved the script for "${t.title}" in ${project.name}`,
+        type: 'script-ready',
+        link: taskLink(t.id),
+        dedupeKey: `script-ready:${submissionId}:${t.id}`,
+      },
+    }))
+  );
 }
 
 /** Sends the version under review back with feedback (In Review → Revision Required) */

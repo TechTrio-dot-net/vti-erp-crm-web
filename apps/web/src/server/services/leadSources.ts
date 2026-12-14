@@ -352,11 +352,18 @@ export async function handleMetaWebhook(payload: {
   entry?: Array<{ changes?: Array<{ field?: string; value?: { leadgen_id?: string; page_id?: string } }> }>;
 }): Promise<number> {
   let processed = 0;
+  // Payloads batch many leads for the same page: look its source up once per page, not once per lead
+  const sourceByPage = new Map<string, Promise<LeadSource>>();
+  const sourceFor = (pageId?: string) => {
+    const key = pageId ?? '';
+    if (!sourceByPage.has(key)) sourceByPage.set(key, metaSourceFor(pageId));
+    return sourceByPage.get(key)!;
+  };
   for (const entry of payload.entry ?? []) {
     for (const change of entry.changes ?? []) {
       const leadId = change.field === 'leadgen' ? change.value?.leadgen_id : undefined;
       if (!leadId) continue;
-      const source = await metaSourceFor(change.value?.page_id);
+      const source = await sourceFor(change.value?.page_id);
       try {
         const lead = await graphGet<MetaLead>(`${leadId}?fields=${LEAD_FIELDS}`);
         await importRow(source, flattenMetaLead(lead), lead.id);

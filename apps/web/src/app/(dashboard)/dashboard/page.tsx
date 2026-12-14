@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "@/lib/api";
 import { useAuthStore } from "@/store/auth";
+import { notificationHref, useOpenNotification } from "@/lib/notifications";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import {
   FolderKanban, Target, Building2, IndianRupee,
@@ -48,9 +49,10 @@ function PersonalDashboard() {
     queryFn: () => api<{
       myTasks: Array<{ id: string; title: string; status: string; priority: string; deadline?: string; projectId?: { projectName: string } }>;
       stats: { total: number; overdue: number; dueToday: number; weekHours: number; completedThisMonth: number; byStatus: Record<string, number> };
-      recentNotifs: Array<{ _id: string; title: string; body: string; createdAt: string }>;
+      recentNotifs: Array<{ id: string; _id: string; title: string; body: string; link: string | null; read: boolean; createdAt: string }>;
     }>("/dashboard/me"),
   });
+  const openNotification = useOpenNotification();
 
   const today = new Date().toLocaleDateString("en-IN", { weekday: "long", day: "numeric", month: "long", year: "numeric" });
   const hour = new Date().getHours();
@@ -278,8 +280,13 @@ function PersonalDashboard() {
           </CardHeader>
           <CardContent className="px-5 pb-5 space-y-0.5">
             {recentNotifs.slice(0, 5).map((n) => (
-              <div key={n._id} className="flex items-start gap-3 py-2.5 border-b border-border/40 last:border-0">
-                <div className="size-2 rounded-full bg-primary mt-1.5 shrink-0" />
+              <button
+                key={n._id}
+                type="button"
+                onClick={() => openNotification(n)}
+                className={`flex w-full items-start gap-3 rounded-md py-2.5 text-left border-b border-border/40 last:border-0 ${notificationHref(n.link) ? "hover:bg-muted/40" : "cursor-default"}`}
+              >
+                <div className={`size-2 rounded-full mt-1.5 shrink-0 ${n.read ? "bg-muted-foreground/30" : "bg-primary"}`} />
                 <div className="min-w-0 flex-1">
                   <p className="text-sm font-medium text-foreground">{n.title}</p>
                   {n.body && <p className="text-xs text-muted-foreground mt-0.5 truncate">{n.body}</p>}
@@ -287,7 +294,7 @@ function PersonalDashboard() {
                 <span className="text-[10px] text-muted-foreground shrink-0 mt-0.5">
                   {new Date(n.createdAt).toLocaleDateString("en-IN", { day: "numeric", month: "short" })}
                 </span>
-              </div>
+              </button>
             ))}
           </CardContent>
         </Card>

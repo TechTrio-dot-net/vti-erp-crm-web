@@ -824,6 +824,64 @@ select:focus {
   cursor: grabbing;
 }
 
+/* ─── Project Task Board and employee sticky notes ─────────────────────── */
+.board-col {
+  border-radius: var(--radius);
+  border: 1px solid var(--border);
+  background: hsl(45 12% 96%);
+  display: flex;
+  flex-direction: column;
+  min-height: 420px;
+  transition: background 0.15s, box-shadow 0.15s;
+}
+.board-col.is-drop-target {
+  background: hsl(45 40% 92%);
+  box-shadow: inset 0 0 0 2px var(--brand-yellow, #f5c518);
+}
+.dark .board-col { background: hsl(0 0% 9%); }
+.dark .board-col.is-drop-target { background: hsl(45 25% 14%); }
+
+/* Employee task cards: the square checkbox is the task's status (checked = completed) */
+.task-card {
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  padding: 12px 14px;
+  min-width: 0;
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+.task-card:hover { box-shadow: var(--shadow-xs); }
+.task-card.is-overdue { border-color: color-mix(in oklab, var(--destructive) 45%, var(--border)); }
+
+.task-check {
+  appearance: none;
+  flex-shrink: 0;
+  display: inline-grid;
+  place-content: center;
+  width: 18px;
+  height: 18px;
+  margin: 2px 0 0;
+  border: 1.5px solid color-mix(in oklab, var(--foreground) 45%, transparent);
+  border-radius: 4px;
+  background: var(--background);
+  cursor: pointer;
+  transition: background 0.12s, border-color 0.12s;
+}
+.task-check::before {
+  content: "";
+  width: 10px;
+  height: 10px;
+  background: var(--background);
+  clip-path: polygon(14% 44%, 0 65%, 50% 100%, 100% 16%, 80% 0%, 43% 62%);
+  transform: scale(0);
+  transition: transform 0.12s;
+}
+.task-check:checked { background: var(--foreground); border-color: var(--foreground); }
+.task-check:checked::before { transform: scale(1); }
+.task-check:hover:not(:disabled) { border-color: var(--foreground); }
+.task-check:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+.task-check:disabled { cursor: not-allowed; opacity: 0.55; }
+
 /* ─── Section label ─────────────────────────────────────────────────────  */
 .section-label {
   font-size: 0.6875rem;

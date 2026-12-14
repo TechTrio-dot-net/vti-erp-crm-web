@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { useQuery } from "@tanstack/react-query";
 import { Search, UserPlus } from "lucide-react";
@@ -33,6 +33,16 @@ const TABS = [
 export default function MyLeadsPage() {
   const params = useSearchParams()!;
   const openInquiry = useCrmUi((s) => s.openInquiry);
+  const openLead = useCrmUi((s) => s.openLead);
+  // A notification about one lead links here with ?lead=<id>: open that lead once
+  const openedFromLink = useRef<string | null>(null);
+  const linkedLead = params.get("lead");
+  useEffect(() => {
+    if (linkedLead && openedFromLink.current !== linkedLead) {
+      openedFromLink.current = linkedLead;
+      openLead(linkedLead);
+    }
+  }, [linkedLead, openLead]);
   const [status, setStatus] = useState(() => (TABS.some((t) => t.key === params.get("status")) ? params.get("status")! : "open"));
   const [q, setQ] = useState("");
   const [search, setSearch] = useState("");

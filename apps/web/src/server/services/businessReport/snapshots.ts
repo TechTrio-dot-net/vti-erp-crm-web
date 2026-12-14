@@ -7,7 +7,7 @@
  * regenerate always writes the next version; earlier versions are kept. Every attempt is logged in
  * business_report_runs.
  */
-import { desc, eq, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 import { db } from '../../db/index';
 import { businessReportRuns, businessReportSnapshots, type BusinessReportTrigger } from '../../db/schema';
 import { pgError } from '../../erp/errors';
@@ -191,13 +191,16 @@ export async function runScheduledSnapshots(now = new Date()): Promise<string[]>
   const schedule = await getSchedule();
   if (!schedule.enabled) return [];
   const done: string[] = [];
-  for (const day of dueDays(now, schedule.time)) {
-    const [existing] = await db
-      .select({ id: businessReportSnapshots.id })
-      .from(businessReportSnapshots)
-      .where(sql`${businessReportSnapshots.reportDate} = ${day}::date AND ${businessReportSnapshots.trigger} = 'scheduled'`)
-      .limit(1);
-    if (existing) continue;
+  const days = dueDays(now, schedule.time);
+  if (!days.length) return done;
+  // Which due days are already finalized, in one query rather than one per day
+  const finalized = await db
+    .select({ day: sql<string>`${businessReportSnapshots.reportDate}::text` })
+    .from(businessReportSnapshots)
+    .where(and(inArray(businessReportSnapshots.reportDate, days), sql`${businessReportSnapshots.trigger} = 'scheduled'`));
+  const existing = new Set(finalized.map((f) => f.day));
+  for (const day of days) {
+    if (existing.has(day)) continue;
     if (await generateSnapshot(day, 'scheduled')) done.push(day);
   }
   return done;

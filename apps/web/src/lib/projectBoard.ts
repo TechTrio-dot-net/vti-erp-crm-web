@@ -1,0 +1,69 @@
+/**
+ * The main Project Task Board and the employee task boards, shared by the API and the website.
+ *
+ * The project board works at project level: one card per project, whatever its number of videos or tasks. A card
+ * moves only when an authorized user drags it (any column to any column); production progress is shown on the
+ * card but never moves it. Employee task boards hold each person's own sticky-note tasks and are kept apart.
+ */
+
+export const PROJECT_BOARD_STAGES = [
+  { key: "TO_DO",           label: "To-Do",           bar: "bg-slate-400" },
+  { key: "SCRIPT",          label: "Script",          bar: "bg-violet-500" },
+  { key: "SHOOT",           label: "Shoot",           bar: "bg-blue-500" },
+  { key: "EDIT",            label: "Edit",            bar: "bg-amber-500" },
+  { key: "CLIENT_APPROVAL", label: "Client Approval", bar: "bg-cyan-500" },
+  { key: "CHANGES",         label: "Changes",         bar: "bg-orange-500" },
+  { key: "COMPLETED",       label: "Completed",       bar: "bg-emerald-500" },
+] as const;
+
+export type ProjectBoardStageKey = (typeof PROJECT_BOARD_STAGES)[number]["key"];
+
+export const PROJECT_BOARD_STAGE_LABELS: Record<string, string> = Object.fromEntries(PROJECT_BOARD_STAGES.map((s) => [s.key, s.label]));
+
+export const isProjectBoardStage = (value: unknown): value is ProjectBoardStageKey =>
+  typeof value === "string" && PROJECT_BOARD_STAGES.some((s) => s.key === value);
+
+/** Who moves project cards and gives tasks to other people (the server's TASK_MANAGER_ROLES) */
+export const TASK_MANAGER_ROLES = ["SUPER_ADMIN", "MANAGEMENT", "ADMIN", "VTI_ADMIN", "PROJECT_MANAGER", "VTI_COORDINATION", "COORDINATION"];
+/** Roles whose boards only they and these roles manage: an Admin's authorized scope stops below them */
+export const TOP_ROLES = ["SUPER_ADMIN", "MANAGEMENT"];
+
+export const canManageTaskBoards = (role?: string | null): boolean => !!role && TASK_MANAGER_ROLES.includes(role);
+
+/** Whether `actorRole` may view and manage the task board of someone holding `targetRole` */
+export const canManageRole = (actorRole: string | null | undefined, targetRole: string | null | undefined): boolean => {
+  if (!actorRole || !canManageTaskBoards(actorRole)) return false;
+  if (targetRole === "CLIENT") return false;
+  if (TOP_ROLES.includes(actorRole)) return true;
+  return !TOP_ROLES.includes(targetRole ?? "");
+};
+
+// ─── Employee tasks ──────────────────────────────────────────────────────────
+
+export const EMPLOYEE_TASK_FILTERS = [
+  { key: "all",          label: "All Tasks" },
+  { key: "pending",      label: "Pending" },
+  { key: "due_today",    label: "Due Today" },
+  { key: "upcoming",     label: "Upcoming" },
+  { key: "overdue",      label: "Overdue" },
+  { key: "completed",    label: "Completed" },
+  { key: "no_deadline",  label: "Without Deadline" },
+  { key: "reason_required",  label: "Reason Required" },
+  { key: "reason_submitted", label: "Reason Submitted" },
+] as const;
+
+export type EmployeeTaskFilter = (typeof EMPLOYEE_TASK_FILTERS)[number]["key"];
+
+export const isEmployeeTaskFilter = (value: unknown): value is EmployeeTaskFilter =>
+  typeof value === "string" && EMPLOYEE_TASK_FILTERS.some((f) => f.key === value);
+
+export const TASK_PRIORITIES = ["LOW", "MEDIUM", "HIGH"] as const;
+
+/** A task due within this many hours is "due soon" */
+export const DUE_SOON_HOURS = 24;
+
+/** "VIDEO_EDITOR" → "Video Editor", for roles without a name in the roles table */
+export function roleSlugLabel(role: string): string {
+  const named: Record<string, string> = { SALES: "Sales (BDM)", VTI_COORDINATION: "Coordination", VTI_ADMIN: "Admin", ADS_TEAM: "Ads Team", HR: "HR" };
+  return named[role] ?? role.toLowerCase().split("_").map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(" ");
+}

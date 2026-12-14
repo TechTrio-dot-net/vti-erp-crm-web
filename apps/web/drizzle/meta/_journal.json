@@ -176,6 +176,20 @@
       "when": 1796801401827,
       "tag": "0024_manual_tasks",
       "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "7",
+      "when": 1797181496975,
+      "tag": "0025_employee_task_board",
+      "breakpoints": true
+    },
+    {
+      "idx": 26,
+      "version": "7",
+      "when": 1797183910048,
+      "tag": "0026_task_reasons_services",
+      "breakpoints": true
     }
   ]
 }

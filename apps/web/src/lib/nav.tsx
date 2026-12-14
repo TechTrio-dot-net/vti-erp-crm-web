@@ -7,11 +7,12 @@ import {
   FolderKanban, CheckSquare, Clock, Calendar, TrendingUp,
   Megaphone, UserCog, Search, Headset, ShieldCheck, Database, Briefcase, Settings2,
   FileSignature, IndianRupee, Layers, Mic, Star, Tag, Globe, Film, Timer,
-  Shield, SlidersHorizontal, Activity, PieChart, Sparkles, Clapperboard, ListTodo, CalendarCheck,
+  Shield, SlidersHorizontal, Activity, PieChart, Sparkles, Clapperboard, ListTodo, CalendarCheck, StickyNote,
 } from "lucide-react";
 
 export type Permission = string | string[];
-export type NavItem = { href: string; label: string; icon?: React.ComponentType<{ className?: string }>; roles?: string[]; permission?: Permission };
+/** `always`: every staff member sees it, whatever their role's menu settings (their own task board) */
+export type NavItem = { href: string; label: string; icon?: React.ComponentType<{ className?: string }>; roles?: string[]; permission?: Permission; always?: boolean };
 export type NavGroup = { section: string; icon: React.ComponentType<{ className?: string }>; roles?: string[]; items: NavItem[] };
 
 /** Coordination sees only some CRM pages, all under CRM; the rest stay with the CRM roles */
@@ -101,7 +102,8 @@ export const NAV: NavGroup[] = [
   ]},
   { section: "Product", icon: FolderKanban, items: [
     { href: "/projects",      label: "Projects",      icon: FolderKanban },
-    { href: "/tasks",         label: "Tasks",         icon: CheckSquare },
+    { href: "/tasks",         label: "Project Task Board", icon: CheckSquare },
+    { href: "/my-tasks",      label: "My Task Board", icon: StickyNote, always: true },
     { href: "/time-tracking", label: "Time Tracking", icon: Clock },
   ]},
   { section: "Marketing", icon: Megaphone, items: [
@@ -152,7 +154,9 @@ export function visibleGroups(role: string, can: (permission: Permission) => boo
   return NAV.map((g) => ({
     ...g,
     // With menu settings every item shows exactly as ticked: its own permission, or else its menu permission
-    items: g.items.filter((i) => (menuSettings ? can(i.permission ?? navSlug(i.href)) : legacyVisible(i, g, role, can))),
+    items: g.items.filter((i) =>
+      i.always ? role !== "CLIENT" : menuSettings ? can(i.permission ?? navSlug(i.href)) : legacyVisible(i, g, role, can)
+    ),
   })).filter((g) => g.items.length > 0);
 }
 
@@ -162,6 +166,6 @@ export function visibleGroups(role: string, can: (permission: Permission) => boo
  */
 export function defaultMenuPermissions(role: string, permissions: string[]): string[] {
   const can = (p: Permission) => (Array.isArray(p) ? p : [p]).some((slug) => permissions.includes(slug));
-  const slugs = visibleGroups(role, can, false).flatMap((g) => g.items.filter((i) => !i.permission).map((i) => navSlug(i.href)));
+  const slugs = visibleGroups(role, can, false).flatMap((g) => g.items.filter((i) => !i.permission && !i.always).map((i) => navSlug(i.href)));
   return Array.from(new Set(slugs));
 }

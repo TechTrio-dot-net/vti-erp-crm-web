@@ -2,7 +2,9 @@ import { and, eq, inArray, sql } from 'drizzle-orm';
 import { db } from '../db/index';
 import { campaignBdmRules, leadAssignments, leadSourceBdms, leads, users, type AssignmentReason } from '../db/schema';
 import { APP_TIMEZONE, BDM_ROLE, CLOSED_STAGES } from '../lib/crm';
-import { notifyUsers } from './activityService';
+import { caseWhen, chunk } from '../lib/batch';
+import { notifyMany } from './activityService';
+import { leadNotificationLink } from '../lib/notificationLinks';
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 type Executor = typeof db | Tx;
@@ -36,6 +38,35 @@ async function claimNextBdm(tx: Tx, restrictTo?: string[], excludeUserId?: strin
   return result.rows[0]?.id ?? null;
 }
 
+/** Campaign rules and source teams, loaded once for a batch of leads instead of twice per lead */
+export interface Routing {
+  byCampaign: Map<string, string[]>;
+  bySource: Map<string, string[]>;
+}
+
+export async function loadRouting(tx: Tx, batch: Array<{ campaign: string | null; sourceId: string | null }>): Promise<Routing> {
+  const campaigns = [...new Set(batch.map((l) => l.campaign).filter((c): c is string => !!c))];
+  const sourceIds = [...new Set(batch.map((l) => l.sourceId).filter((s): s is string => !!s))];
+  const [rules, teams] = await Promise.all([
+    campaigns.length
+      ? tx.select({ key: campaignBdmRules.campaign, userId: campaignBdmRules.userId }).from(campaignBdmRules).where(inArray(campaignBdmRules.campaign, campaigns))
+      : [],
+    sourceIds.length
+      ? tx.select({ key: leadSourceBdms.sourceId, userId: leadSourceBdms.userId }).from(leadSourceBdms).where(inArray(leadSourceBdms.sourceId, sourceIds))
+      : [],
+  ]);
+  const group = (rows: Array<{ key: string; userId: string }>) => {
+    const map = new Map<string, string[]>();
+    for (const r of rows) {
+      const list = map.get(r.key) ?? [];
+      list.push(r.userId);
+      map.set(r.key, list);
+    }
+    return map;
+  };
+  return { byCampaign: group(rules), bySource: group(teams) };
+}
+
 /**
  * Who gets the next lead:
  * 1. campaign rule → rotation among that campaign's BDMs (falls through if none of them is online)
@@ -45,20 +76,25 @@ async function claimNextBdm(tx: Tx, restrictTo?: string[], excludeUserId?: strin
  */
 export async function pickBdm(
   tx: Tx,
-  opts: { campaign?: string | null; sourceId?: string | null; excludeUserId?: string } = {}
+  opts: { campaign?: string | null; sourceId?: string | null; excludeUserId?: string } = {},
+  routing?: Routing
 ): Promise<{ userId: string | null; reason: AssignmentReason }> {
   const { campaign, sourceId, excludeUserId } = opts;
   if (campaign) {
-    const rules = await tx.select({ userId: campaignBdmRules.userId }).from(campaignBdmRules).where(eq(campaignBdmRules.campaign, campaign));
+    const rules = routing
+      ? routing.byCampaign.get(campaign) ?? []
+      : (await tx.select({ userId: campaignBdmRules.userId }).from(campaignBdmRules).where(eq(campaignBdmRules.campaign, campaign))).map((r) => r.userId);
     if (rules.length) {
-      const userId = await claimNextBdm(tx, rules.map((r) => r.userId), excludeUserId);
+      const userId = await claimNextBdm(tx, rules, excludeUserId);
       if (userId) return { userId, reason: 'campaign' };
     }
   }
   if (sourceId) {
-    const team = await tx.select({ userId: leadSourceBdms.userId }).from(leadSourceBdms).where(eq(leadSourceBdms.sourceId, sourceId));
+    const team = routing
+      ? routing.bySource.get(sourceId) ?? []
+      : (await tx.select({ userId: leadSourceBdms.userId }).from(leadSourceBdms).where(eq(leadSourceBdms.sourceId, sourceId))).map((t) => t.userId);
     if (team.length) {
-      return { userId: await claimNextBdm(tx, team.map((t) => t.userId), excludeUserId), reason: 'auto' };
+      return { userId: await claimNextBdm(tx, team, excludeUserId), reason: 'auto' };
     }
   }
   return { userId: await claimNextBdm(tx, undefined, excludeUserId), reason: 'auto' };
@@ -103,48 +139,68 @@ export async function assignWaitingLeads(options: { force?: boolean } = {}): Pro
       .orderBy(leads.createdAt)
       .limit(500)
       .for('update', { skipLocked: true });
+    const routing = await loadRouting(tx, waiting);
+    const assignments: AssignParams[] = [];
     for (const lead of waiting) {
-      const picked = await pickBdm(tx, { campaign: lead.campaign, sourceId: lead.sourceId });
+      // The rotation claim stays per lead: it is the atomic round-robin step
+      const picked = await pickBdm(tx, { campaign: lead.campaign, sourceId: lead.sourceId }, routing);
       if (!picked.userId) continue;
-      await assignLead(tx, { leadId: lead.id, fromUserId: null, toUserId: picked.userId, reason: picked.reason, note: 'Waiting lead' });
+      assignments.push({ leadId: lead.id, fromUserId: null, toUserId: picked.userId, reason: picked.reason, note: 'Waiting lead' });
       byUser[picked.userId] = (byUser[picked.userId] ?? 0) + 1;
     }
+    await assignLeads(tx, assignments);
   });
   await notifyAssignees(Object.entries(byUser).map(([userId, count]) => ({ userId, count })));
   return Object.values(byUser).reduce((a, b) => a + b, 0);
 }
 
+type AssignParams = { leadId: string; fromUserId: string | null; toUserId: string | null; reason: AssignmentReason; byUserId?: string | null; note?: string };
+
 /** Sets the owner and records the hand-over. Does not notify — call notifyAssignees after commit. */
-export async function assignLead(
-  executor: Executor,
-  params: { leadId: string; fromUserId: string | null; toUserId: string | null; reason: AssignmentReason; byUserId?: string | null; note?: string }
-): Promise<void> {
-  await executor
-    .update(leads)
-    .set({ assignedTo: params.toUserId, assignedAt: params.toUserId ? new Date() : null })
-    .where(eq(leads.id, params.leadId));
-  await executor.insert(leadAssignments).values({
-    leadId: params.leadId,
-    fromUserId: params.fromUserId,
-    toUserId: params.toUserId,
-    reason: params.reason,
-    byUserId: params.byUserId ?? null,
-    note: params.note,
-  });
+export async function assignLead(executor: Executor, params: AssignParams): Promise<void> {
+  await assignLeads(executor, [params]);
 }
 
-export async function notifyAssignees(assigned: Array<{ userId: string; count: number; sample?: string }>): Promise<void> {
-  await Promise.all(
+/** assignLead for many leads: one UPDATE and one INSERT per thousand leads instead of two queries per lead */
+export async function assignLeads(executor: Executor, list: AssignParams[]): Promise<void> {
+  const now = new Date();
+  for (const part of chunk(list)) {
+    await executor
+      .update(leads)
+      .set({
+        assignedTo: caseWhen(leads.id, part.map((p) => [p.leadId, p.toUserId]), leads.assignedTo),
+        assignedAt: caseWhen(leads.id, part.map((p) => [p.leadId, p.toUserId ? now : null]), leads.assignedAt),
+      })
+      .where(inArray(leads.id, part.map((p) => p.leadId)));
+    await executor.insert(leadAssignments).values(
+      part.map((p) => ({
+        leadId: p.leadId,
+        fromUserId: p.fromUserId,
+        toUserId: p.toUserId,
+        reason: p.reason,
+        byUserId: p.byUserId ?? null,
+        note: p.note,
+      }))
+    );
+  }
+}
+
+/** A single lead's notification opens that lead (leadId); a batch opens the BDM's lead list */
+export async function notifyAssignees(assigned: Array<{ userId: string; count: number; sample?: string; leadId?: string }>): Promise<void> {
+  // One INSERT for everyone instead of one per assignee
+  await notifyMany(
     assigned
       .filter((a) => a.count > 0)
-      .map((a) =>
-        notifyUsers([a.userId], {
+      .map((a) => ({
+        userIds: [a.userId],
+        notification: {
           title: a.count === 1 ? 'New lead assigned' : `${a.count} leads assigned to you`,
           body: a.sample,
           type: 'lead-assigned',
-          link: '/crm/leads',
-        })
-      )
+          link: leadNotificationLink(a.count === 1 ? a.leadId : null),
+          ...(a.count === 1 && a.leadId && { metadata: { leadId: a.leadId } }),
+        },
+      }))
   );
 }
 
@@ -171,18 +227,21 @@ export async function transferLeads(params: {
     if (params.onlyPending) conditions.push(sql`${leads.firstContactAt} IS NULL`);
     const rows = await tx.select({ id: leads.id, campaign: leads.campaign, sourceId: leads.sourceId }).from(leads).where(and(...conditions)).for('update');
 
+    const routing = params.toUserId === 'rotation' ? await loadRouting(tx, rows) : undefined;
+    const assignments: AssignParams[] = [];
     for (const lead of rows) {
       let toUserId: string | null;
       if (params.toUserId === 'rotation') {
         // Never hand a lead back to the person it is being moved away from
-        toUserId = (await pickBdm(tx, { campaign: lead.campaign, sourceId: lead.sourceId, excludeUserId: params.fromUserId })).userId;
+        toUserId = (await pickBdm(tx, { campaign: lead.campaign, sourceId: lead.sourceId, excludeUserId: params.fromUserId }, routing)).userId;
         if (!toUserId) break; // nobody else available — leave the rest where they are
       } else {
         toUserId = params.toUserId;
       }
-      await assignLead(tx, { leadId: lead.id, fromUserId: params.fromUserId, toUserId, reason: params.reason, byUserId: params.byUserId, note: params.note });
+      assignments.push({ leadId: lead.id, fromUserId: params.fromUserId, toUserId, reason: params.reason, byUserId: params.byUserId, note: params.note });
       byUser[toUserId] = (byUser[toUserId] ?? 0) + 1;
     }
+    await assignLeads(tx, assignments);
     return Object.values(byUser).reduce((a, b) => a + b, 0);
   });
   await notifyAssignees(Object.entries(byUser).map(([userId, count]) => ({ userId, count, sample: params.note })));

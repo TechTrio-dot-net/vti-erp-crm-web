@@ -6,6 +6,7 @@ import { authMiddleware, AuthRequest } from '../lib/auth';
 import { sendError, uuidParam } from '../lib/http';
 import { toApi } from '../lib/serialize';
 
+/** Every endpoint here reads or changes only the signed-in user's own notifications */
 const router = Router();
 router.use(authMiddleware);
 router.param('id', uuidParam);
@@ -38,10 +39,13 @@ router.patch('/read-all', async (req: AuthRequest, res) => {
 
 router.patch('/:id/read', async (req: AuthRequest, res) => {
   try {
-    await db
+    // Only your own: another person's notification is "not found", never marked
+    const updated = await db
       .update(notifications)
       .set({ read: true, readAt: new Date() })
-      .where(and(eq(notifications.id, req.params.id as string), eq(notifications.userId, req.user!.id)));
+      .where(and(eq(notifications.id, req.params.id as string), eq(notifications.userId, req.user!.id)))
+      .returning({ id: notifications.id });
+    if (updated.length === 0) return res.status(404).json({ message: 'Notification not found' });
     res.json({ ok: true });
   } catch (err) {
     sendError(res, err, 'Failed to mark read');

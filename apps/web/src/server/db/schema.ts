@@ -35,6 +35,10 @@ export type TaskPriority = 'LOW' | 'MEDIUM' | 'HIGH';
 /** REVISION: sent back after review ("Revision Required"); production work resumes from it */
 export type TaskStatus = 'BACKLOG' | 'TO_DO' | 'IN_PROGRESS' | 'REVIEW' | 'REVISION' | 'COMPLETED';
 export type ProjectStatus = 'ACTIVE' | 'ON_HOLD' | 'COMPLETED';
+/** Columns of the main Project Task Board, in order */
+export type ProjectBoardStage = 'TO_DO' | 'SCRIPT' | 'SHOOT' | 'EDIT' | 'CLIENT_APPROVAL' | 'CHANGES' | 'COMPLETED';
+/** SUPERSEDED: a later reason proposed another date before this request was decided */
+export type OverdueReasonStatus = 'NO_EXTENSION' | 'PENDING' | 'APPROVED' | 'REJECTED' | 'SUPERSEDED';
 export type ContentPlatform = 'INSTAGRAM' | 'FACEBOOK' | 'LINKEDIN' | 'YOUTUBE';
 export type PostType = 'REEL' | 'CAROUSEL' | 'STATIC' | 'STORY' | 'VIDEO';
 export type ContentStatus = 'PLANNED' | 'DESIGNING' | 'APPROVAL' | 'SCHEDULED' | 'POSTED' | 'CANCELLED';
@@ -256,10 +260,35 @@ export const projects = pgTable(
      * without one falls back to endDate. Its stage tasks take it as their default deadline.
      */
     itemDeadlines: jsonb().$type<Record<string, string>>().notNull().default({}),
+    /**
+     * Column of the main Project Task Board (PROJECT_BOARD_STAGES in src/lib/projectBoard.ts). Changed only when an
+     * authorized user drags the card; production progress never moves it (see project_stage_transitions).
+     */
+    boardStage: text().$type<ProjectBoardStage>().notNull().default('TO_DO'),
+    boardStageUpdatedAt: ts(),
+    boardStageUpdatedBy: uuid().references((): AnyPgColumn => users.id, { onDelete: 'set null' }),
     createdBy: uuid().references(() => users.id, { onDelete: 'set null' }),
     ...timestamps,
   },
-  (t) => [index().on(t.clientId), index().on(t.projectStatus), index().on(t.createdBy), index().on(t.updatedAt)]
+  (t) => [index().on(t.clientId), index().on(t.projectStatus), index().on(t.createdBy), index().on(t.updatedAt), index().on(t.boardStage)]
+);
+
+/** Every manual move of a project card on the Project Task Board, with the production progress at that moment */
+export const projectStageTransitions = pgTable(
+  'project_stage_transitions',
+  {
+    id: id(),
+    projectId: uuid().notNull().references(() => projects.id, { onDelete: 'cascade' }),
+    /** Null for the first placement (when the board was introduced) */
+    fromStage: text().$type<ProjectBoardStage>(),
+    toStage: text().$type<ProjectBoardStage>().notNull(),
+    movedBy: uuid().references(() => users.id, { onDelete: 'set null' }),
+    /** { itemsTotal, itemsDone, openTasks, steps: [{ key, label, done, total }] } */
+    progress: jsonb().$type<Record<string, unknown>>().notNull().default({}),
+    note: text(),
+    createdAt: ts().notNull().defaultNow(),
+  },
+  (t) => [index().on(t.projectId, t.createdAt.desc())]
 );
 
 /** Replaces Project.teamMembers (ObjectId[]) */
@@ -306,10 +335,25 @@ export const tasks = pgTable(
     revisionCount: integer().notNull().default(0),
     /** Shoot date and location, language and voice requirements, recording / editing instructions (lib/production.ts) */
     details: jsonb().$type<Record<string, string>>().notNull().default({}),
+    // ── Employee task board (general tasks, workflowStep null) ──
+    /** False: only a date was chosen and `deadline` is the end of that day in APP_TIMEZONE */
+    deadlineHasTime: boolean().notNull().default(false),
+    /** The first deadline the task was given; extensions change `deadline` only */
+    originalDeadline: ts(),
+    completedBy: uuid().references((): AnyPgColumn => users.id, { onDelete: 'set null' }),
+    /** The assignee's role when the task was given (users.role slug) */
+    assigneeRole: text(),
+    /** Optional business service the task is for (Catalog → Services: website, SEO, video…); any task, any role */
+    serviceId: uuid().references(() => services.id, { onDelete: 'set null' }),
+    /** Archived tasks leave the board but stay for reports and history */
+    archivedAt: ts(),
+    archivedBy: uuid().references((): AnyPgColumn => users.id, { onDelete: 'set null' }),
     createdBy: uuid().references(() => users.id, { onDelete: 'set null' }),
     ...timestamps,
   },
   (t) => [
+    // Employee task boards: one person's general tasks
+    index('tasks_employee_board_idx').on(t.assignedTo, t.status, t.deadline).where(sql`${t.workflowStep} IS NULL AND ${t.archivedAt} IS NULL`),
     index().on(t.projectId, t.status),
     index().on(t.assignedTo, t.status),
     index().on(t.status, t.completedAt),
@@ -317,11 +361,40 @@ export const tasks = pgTable(
     index().on(t.position),
     index().on(t.projectId, t.workflowStep, t.itemNo),
     index().on(t.assignedTo, t.deadline),
+    index().on(t.serviceId),
     // One task per person per step of an item: assigning the same employee twice can't create a duplicate
     uniqueIndex('tasks_step_item_assignee_unique')
       .on(t.projectId, t.workflowStep, sql`coalesce(${t.itemNo}, 1)`, t.assignedTo)
       .where(sql`${t.workflowStep} IS NOT NULL AND ${t.assignedTo} IS NOT NULL`),
   ]
+);
+
+/**
+ * Why an employee task isn't done yet, written by the assignee: a blocker reported at any time, or the explanation
+ * a missed deadline requires (missedDeadline set to that deadline). Every submission is kept; a later update never
+ * overwrites an earlier one. An expected completion date after the deadline is a request: the task's deadline changes
+ * only when an authorized user approves it.
+ */
+export const taskOverdueReasons = pgTable(
+  'task_overdue_reasons',
+  {
+    id: id(),
+    taskId: uuid().notNull().references(() => tasks.id, { onDelete: 'cascade' }),
+    userId: uuid().references(() => users.id, { onDelete: 'set null' }),
+    /** The deadline that had been missed when this was written; null for a blocker reported before the deadline */
+    missedDeadline: ts(),
+    reason: text().notNull(),
+    /** Expected completion date */
+    proposedDeadline: ts(),
+    notes: text(),
+    /** NO_EXTENSION when no new deadline was proposed */
+    status: text().$type<OverdueReasonStatus>().notNull().default('NO_EXTENSION'),
+    reviewedBy: uuid().references(() => users.id, { onDelete: 'set null' }),
+    reviewedAt: ts(),
+    reviewNote: text(),
+    createdAt: ts().notNull().defaultNow(),
+  },
+  (t) => [index().on(t.taskId, t.missedDeadline), index().on(t.taskId, t.createdAt), index().on(t.status)]
 );
 
 /**

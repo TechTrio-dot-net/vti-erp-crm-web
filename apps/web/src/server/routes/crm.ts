@@ -339,7 +339,7 @@ router.post('/leads/:id/assign', roleOrPermission(CRM_ADMIN_ROLES, 'crm.leads.as
     await db.transaction((tx) =>
       assignLead(tx, { leadId: lead.id, fromUserId: lead.assignedTo, toUserId, reason: 'manual', byUserId: req.user!.id, note: req.body?.note })
     );
-    if (toUserId) void notifyAssignees([{ userId: toUserId, count: 1, sample: lead.name }]);
+    if (toUserId) void notifyAssignees([{ userId: toUserId, count: 1, sample: lead.name, leadId: lead.id }]);
     res.json({ ok: true });
   } catch (err) {
     sendError(res, err, 'Failed to assign lead');
@@ -683,8 +683,9 @@ router.post('/campaigns/reassign', roleOrPermission(CRM_ADMIN_ROLES, 'crm.campai
     const target = req.body?.toUserId === 'rotation' ? 'rotation' : optionalId(req.body?.toUserId, 'toUserId');
     if (!target) throw new HttpError(400, 'Choose who receives the leads');
 
-    const owners = await db
-      .selectDistinct({ userId: leads.assignedTo })
+    // Every lead to move with its owner, in one query (rather than a list of owners, then one query per owner)
+    const rows = await db
+      .select({ id: leads.id, userId: leads.assignedTo })
       .from(leads)
       .where(
         and(
@@ -696,16 +697,18 @@ router.post('/campaigns/reassign', roleOrPermission(CRM_ADMIN_ROLES, 'crm.campai
           req.body?.onlyPending ? isNull(leads.firstContactAt) : undefined
         )
       );
+    const byOwner = new Map<string, string[]>();
+    for (const r of rows) {
+      const ids = byOwner.get(r.userId!) ?? [];
+      ids.push(r.id);
+      byOwner.set(r.userId!, ids);
+    }
     let moved = 0;
-    for (const { userId } of owners) {
-      const ids = await db
-        .select({ id: leads.id })
-        .from(leads)
-        .where(and(eq(leads.campaign, campaign), eq(leads.assignedTo, userId!), isOpen, req.body?.onlyPending ? isNull(leads.firstContactAt) : undefined));
+    for (const [userId, leadIds] of byOwner) {
       const result = await transferLeads({
-        fromUserId: userId!,
+        fromUserId: userId,
         toUserId: target,
-        leadIds: ids.map((i) => i.id),
+        leadIds,
         reason: 'campaign',
         byUserId: req.user!.id,
         note: `Campaign adjustment: ${campaign}`,

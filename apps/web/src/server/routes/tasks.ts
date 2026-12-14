@@ -12,6 +12,7 @@ import { background } from '../lib/background';
 import { itemDeadline, projectOfTask, syncProjectFromTasks } from '../lib/projectSync';
 import { statusHistory, timingForTasks, withTiming } from '../lib/taskTiming';
 import { notifyUsers } from '../services/activityService';
+import { taskNotificationLink } from '../lib/notificationLinks';
 import { approveTask, startTask, stepCrew } from '../services/production';
 import { PRODUCTION_ROLE_LABELS, isProductionStep } from '../../lib/production';
 import { STEP_LABELS } from '../../lib/projectWorkflow';
@@ -84,7 +85,7 @@ async function moveOwnTask(
   }
   await db
     .update(tasks)
-    .set({ status: status as (typeof BOARD_STATUSES)[number], completedAt: status === 'COMPLETED' ? new Date() : null, updatedAt: new Date() })
+    .set({ status: status as (typeof BOARD_STATUSES)[number], completedAt: status === 'COMPLETED' ? new Date() : null, completedBy: status === 'COMPLETED' ? req.user!.id : null, updatedAt: new Date() })
     .where(eq(tasks.id, task.id));
   await syncProjectFromTasks(task.projectId, req.user!.id);
 }
@@ -113,7 +114,8 @@ function inBackground(label: string, work: () => Promise<unknown>) {
 router.get('/', requireTaskAccess('read'), async (req: ScopedRequest, res) => {
   try {
     const role = req.user!.role;
-    const conditions: (SQL | undefined)[] = [];
+    // Archived employee tasks stay for reports and history, off every board
+    const conditions: (SQL | undefined)[] = [isNull(tasks.archivedAt)];
     // Everyone but admins, coordination and clients sees just the tasks assigned to them
     if (req.ownWorkOnly) conditions.push(eq(tasks.assignedTo, req.user!.id));
     else if (role === 'CLIENT') conditions.push(inClientProjects(tasks.projectId, req.user!.clientId));
@@ -231,10 +233,12 @@ router.post('/', requireTaskAccess('read'), async (req, res) => {
       if (!project) throw new HttpError(400, 'Project not found');
       if (!seesAllProjects(me.role) && !(await hasWorkOn(projectId, me.id))) throw new HttpError(403, 'Choose one of your own projects, or none');
     }
+    let assigneeRole: string | null = null;
     if (values.assignedTo) {
       const assigneeId = optionalId(values.assignedTo, 'assignedTo')!;
-      const [person] = await db.select({ id: users.id }).from(users).where(and(eq(users.id, assigneeId), eq(users.isActive, true))).limit(1);
+      const [person] = await db.select({ id: users.id, role: users.role }).from(users).where(and(eq(users.id, assigneeId), eq(users.isActive, true))).limit(1);
       if (!person) throw new HttpError(400, 'Choose an active team member');
+      assigneeRole = person.role;
     }
     if (!values.status) values.status = 'TO_DO';
     const [created] = await db
@@ -242,6 +246,8 @@ router.post('/', requireTaskAccess('read'), async (req, res) => {
       .values({
         ...values,
         createdBy: authReq.user!.id,
+        originalDeadline: values.deadline ?? null,
+        assigneeRole,
         ...(values.assignedTo && { assignedAt: new Date(), assignedBy: authReq.user!.id }),
       } as typeof tasks.$inferInsert)
       .returning({ id: tasks.id });
@@ -260,7 +266,7 @@ router.post('/', requireTaskAccess('read'), async (req, res) => {
           title: 'New task assigned',
           body: `${creatorName} assigned you "${task.title}"${projectName ? ` in ${projectName}` : ''}`,
           type: 'task-assigned',
-          link: '/tasks',
+          link: taskNotificationLink(task, assignee.id),
         });
         if (assignee.email) {
           await sendEmail(
@@ -312,8 +318,13 @@ router.patch('/:id', requireTaskAccess('update'), async (req, res) => {
     // (production completions were handled above and announced by the production approval)
     const enteredReview = updates.status === 'REVIEW' && prev.status !== 'REVIEW';
     const reassignedTo = updates.assignedTo && updates.assignedTo !== prev.assignedTo ? updates.assignedTo : null;
-    if (becameCompleted) updates.completedAt = new Date();
-    else if (updates.status && updates.status !== 'COMPLETED') updates.completedAt = null;
+    if (becameCompleted) {
+      updates.completedAt = new Date();
+      updates.completedBy = authReq.user!.id;
+    } else if (updates.status && updates.status !== 'COMPLETED') {
+      updates.completedAt = null;
+      updates.completedBy = null;
+    }
     if (reassignedTo) {
       updates.assignedAt = new Date();
       updates.assignedBy = authReq.user!.id;
@@ -345,7 +356,7 @@ router.patch('/:id', requireTaskAccess('update'), async (req, res) => {
             title: 'Task completed',
             body: `${completedByName || 'Someone'} completed "${task.title}" in ${projectName}`,
             type: 'task-completed',
-            link: '/tasks',
+            link: taskNotificationLink(task, null),
           }
         );
         const html = taskCompletedTemplate({
@@ -366,7 +377,7 @@ router.patch('/:id', requireTaskAccess('update'), async (req, res) => {
           title: 'Task assigned to you',
           body: `${assignerName || 'Someone'} assigned you "${task.title}" in ${projectName}`,
           type: 'task-assigned',
-          link: '/tasks',
+          link: taskNotificationLink(task, reassignedTo),
         });
         if (task.assignee?.email) {
           await sendEmail(
@@ -432,7 +443,7 @@ router.patch('/:id/reorder', requireTaskAccess('update'), async (req, res) => {
     // Single write; completedAt follows the target status only
     const [moved] = await db
       .update(tasks)
-      .set({ status, position, completedAt: status === 'COMPLETED' ? new Date() : null })
+      .set({ status, position, completedAt: status === 'COMPLETED' ? new Date() : null, completedBy: status === 'COMPLETED' ? (req as AuthRequest).user!.id : null })
       .where(eq(tasks.id, req.params.id as string))
       .returning({ id: tasks.id });
     if (!moved) return res.status(404).json({ message: 'Task not found' });

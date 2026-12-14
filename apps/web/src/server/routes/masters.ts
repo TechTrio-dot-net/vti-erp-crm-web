@@ -1,8 +1,9 @@
 import { Router, type RequestHandler } from 'express';
-import { asc, eq, isNull, isNotNull } from 'drizzle-orm';
+import { asc, eq, isNull, isNotNull, like } from 'drizzle-orm';
 import type { PgTable } from 'drizzle-orm/pg-core';
 import { db } from '../db/index';
 import { categories, departments, designations, divisions, services } from '../db/schema';
+import { firstFree, likePrefix } from '../lib/batch';
 import { authMiddleware } from '../lib/auth';
 import { CRM_ADMIN_ROLES, HR_ROLES } from '../lib/crm';
 import { pickColumns, sendError, uuidParam } from '../lib/http';
@@ -88,9 +89,9 @@ function crud<T extends PgTable & { id: never; name: never }>(
 /** A slug that no other service uses (the quotation catalog keys services by slug) */
 async function withServiceSlug(values: Record<string, unknown>) {
   const base = slugify(String(values.name)) || 'service';
-  let slug = base;
-  for (let i = 2; (await db.select({ id: services.id }).from(services).where(eq(services.slug, slug)).limit(1)).length; i++) slug = `${base}-${i}`;
-  return { ...values, slug };
+  // One query for every slug that could clash, instead of one query per candidate
+  const taken = await db.select({ slug: services.slug }).from(services).where(like(services.slug, `${likePrefix(base)}%`));
+  return { ...values, slug: firstFree(base, '-', taken.map((r) => r.slug)) };
 }
 
 crud(

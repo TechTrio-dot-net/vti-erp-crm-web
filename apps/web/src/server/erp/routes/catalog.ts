@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { and, asc, count, desc, eq, ilike, inArray, isNull, or, type SQL } from 'drizzle-orm';
+import { and, asc, count, desc, eq, ilike, inArray, isNull, like, or, type SQL } from 'drizzle-orm';
 import type { PgColumn, PgTable } from 'drizzle-orm/pg-core';
 import { db } from '../../db/index';
 import {
@@ -17,6 +17,7 @@ import {
   services,
   videoTypes,
 } from '../../db/schema';
+import { firstFree, likePrefix } from '../../lib/batch';
 import { isUuid } from '../../lib/http';
 import { changes, logActivity } from '../activity';
 import { flushLookups } from '../cache';
@@ -55,6 +56,8 @@ interface MasterConfig {
   orderBy: SQL[];
   parse: (body: unknown) => Record<string, unknown>;
   present: (row: Row) => Row | Promise<Row>;
+  /** Presents a whole page at once (one query per relation instead of per row); falls back to `present` per row */
+  presentMany?: (rows: Row[]) => Promise<Row[]>;
   nameOf: (row: Row) => string;
   beforeCreate?: (values: Record<string, unknown>) => Promise<Record<string, unknown>>;
 }
@@ -91,7 +94,8 @@ function master(config: MasterConfig) {
         .offset((page - 1) * perPage),
       db.select({ total: count() }).from(table).where(where),
     ]);
-    res.json({ data: await Promise.all((rows as Row[]).map(config.present)), meta: meta(page, perPage, Number(total), rows.length) });
+    const data = config.presentMany ? await config.presentMany(rows as Row[]) : await Promise.all((rows as Row[]).map(config.present));
+    res.json({ data, meta: meta(page, perPage, Number(total), rows.length) });
   });
 
   router.get(`${path}/:id`, guard, async (req, res) => {
@@ -251,11 +255,48 @@ master({
 
 // ─── Services (shared with the sales CRM) ────────────────────────────────────
 
+/** Services with their artist and pricing-rule counts: two grouped queries for the whole page */
+async function presentServices(rows: Row[]): Promise<Row[]> {
+  const list = rows as unknown as Array<typeof services.$inferSelect>;
+  const ids = list.map((s) => s.id);
+  const [artistCounts, ruleCounts] = ids.length
+    ? await Promise.all([
+        db
+          .select({ serviceId: artistServices.serviceId, n: count() })
+          .from(artistServices)
+          .innerJoin(artists, eq(artists.id, artistServices.artistId))
+          .where(and(inArray(artistServices.serviceId, ids), isNull(artists.deletedAt)))
+          .groupBy(artistServices.serviceId),
+        db.select({ serviceId: pricingRules.serviceId, n: count() }).from(pricingRules).where(inArray(pricingRules.serviceId, ids)).groupBy(pricingRules.serviceId),
+      ])
+    : [[], []];
+  const artistsBy = new Map(artistCounts.map((c) => [c.serviceId, Number(c.n)]));
+  const rulesBy = new Map(ruleCounts.map((c) => [c.serviceId, Number(c.n)]));
+  return list.map((service, i) => ({
+    id: service.id,
+    name: service.name,
+    slug: service.slug,
+    description: service.description,
+    status: serviceStatus(service),
+    is_active: service.active,
+    fields: quotationFields(service),
+    is_quotable: isQuotable(service),
+    artist_restricted: restrictsArtistSelection(service),
+    sort_order: service.sortOrder,
+    category_id: service.categoryId,
+    sub_category_id: service.subCategoryId,
+    price: service.price,
+    artists_count: artistsBy.get(service.id) ?? 0,
+    pricing_rules_count: rulesBy.get(service.id) ?? 0,
+    ...timestamps(rows[i]),
+  }));
+}
+
 async function uniqueServiceSlug(name: string): Promise<string> {
   const base = slugify(name) || 'service';
-  let slug = base;
-  for (let i = 2; (await db.select({ id: services.id }).from(services).where(eq(services.slug, slug)).limit(1)).length; i++) slug = `${base}-${i}`;
-  return slug;
+  // One query for every slug that could clash, instead of one query per candidate
+  const taken = await db.select({ slug: services.slug }).from(services).where(like(services.slug, `${likePrefix(base)}%`));
+  return firstFree(base, '-', taken.map((r) => r.slug));
 }
 
 master({
@@ -285,35 +326,8 @@ master({
   },
   // The slug is generated on create and never edited (the quotation catalog keys off it)
   beforeCreate: async (values) => ({ ...values, slug: await uniqueServiceSlug(String(values.name)) }),
-  present: async (row) => {
-    const service = row as unknown as typeof services.$inferSelect;
-    const [[{ artistsCount }], [{ rulesCount }]] = await Promise.all([
-      db
-        .select({ artistsCount: count() })
-        .from(artistServices)
-        .innerJoin(artists, eq(artists.id, artistServices.artistId))
-        .where(and(eq(artistServices.serviceId, service.id), isNull(artists.deletedAt))),
-      db.select({ rulesCount: count() }).from(pricingRules).where(eq(pricingRules.serviceId, service.id)),
-    ]);
-    return {
-      id: service.id,
-      name: service.name,
-      slug: service.slug,
-      description: service.description,
-      status: serviceStatus(service),
-      is_active: service.active,
-      fields: quotationFields(service),
-      is_quotable: isQuotable(service),
-      artist_restricted: restrictsArtistSelection(service),
-      sort_order: service.sortOrder,
-      category_id: service.categoryId,
-      sub_category_id: service.subCategoryId,
-      price: service.price,
-      artists_count: Number(artistsCount),
-      pricing_rules_count: Number(rulesCount),
-      ...timestamps(row),
-    };
-  },
+  present: async (row) => (await presentServices([row]))[0],
+  presentMany: (rows) => presentServices(rows),
   nameOf: (row) => String(row.name),
 });
 
@@ -357,23 +371,30 @@ async function findArtist(id: string) {
 }
 
 /** The admin table shows each artist's services, languages and rate count */
-async function presentArtist(artist: typeof artists.$inferSelect) {
-  const [linkedServices, linkedLanguages, [{ n }]] = await Promise.all([
-    db
-      .select({ id: services.id, name: services.name, slug: services.slug })
-      .from(artistServices)
-      .innerJoin(services, eq(services.id, artistServices.serviceId))
-      .where(eq(artistServices.artistId, artist.id))
-      .orderBy(asc(services.sortOrder)),
-    db
-      .select({ id: languages.id, name: languages.name })
-      .from(artistLanguages)
-      .innerJoin(languages, eq(languages.id, artistLanguages.languageId))
-      .where(eq(artistLanguages.artistId, artist.id))
-      .orderBy(asc(languages.sortOrder)),
-    db.select({ n: count() }).from(pricingRules).where(eq(pricingRules.artistId, artist.id)),
-  ]);
-  return {
+/** Artists with their services, languages and pricing-rule count: three queries for the whole page */
+async function presentArtists(list: Array<typeof artists.$inferSelect>) {
+  const ids = list.map((a) => a.id);
+  const [linkedServices, linkedLanguages, ruleCounts] = ids.length
+    ? await Promise.all([
+        db
+          .select({ artistId: artistServices.artistId, id: services.id, name: services.name, slug: services.slug })
+          .from(artistServices)
+          .innerJoin(services, eq(services.id, artistServices.serviceId))
+          .where(inArray(artistServices.artistId, ids))
+          .orderBy(asc(services.sortOrder)),
+        db
+          .select({ artistId: artistLanguages.artistId, id: languages.id, name: languages.name })
+          .from(artistLanguages)
+          .innerJoin(languages, eq(languages.id, artistLanguages.languageId))
+          .where(inArray(artistLanguages.artistId, ids))
+          .orderBy(asc(languages.sortOrder)),
+        db.select({ artistId: pricingRules.artistId, n: count() }).from(pricingRules).where(inArray(pricingRules.artistId, ids)).groupBy(pricingRules.artistId),
+      ])
+    : [[], [], []];
+  const servicesBy = groupBy(linkedServices, (r) => r.artistId);
+  const languagesBy = groupBy(linkedLanguages, (r) => r.artistId);
+  const rulesBy = new Map(ruleCounts.map((c) => [c.artistId, Number(c.n)]));
+  return list.map((artist) => ({
     id: artist.id,
     code: artist.code,
     name: artist.name,
@@ -384,12 +405,28 @@ async function presentArtist(artist: typeof artists.$inferSelect) {
     notes: artist.notes,
     is_active: artist.active,
     deleted_at: iso(artist.deletedAt),
-    services: linkedServices,
-    languages: linkedLanguages,
-    pricing_rules_count: Number(n),
+    services: (servicesBy.get(artist.id) ?? []).map(({ id, name, slug }) => ({ id, name, slug })),
+    languages: (languagesBy.get(artist.id) ?? []).map(({ id, name }) => ({ id, name })),
+    pricing_rules_count: rulesBy.get(artist.id) ?? 0,
     created_at: artist.createdAt.toISOString(),
     updated_at: artist.updatedAt.toISOString(),
-  };
+  }));
+}
+
+async function presentArtist(artist: typeof artists.$inferSelect) {
+  return (await presentArtists([artist]))[0];
+}
+
+/** Groups rows by key, keeping their order (so the ORDER BY of the batched query still applies per group) */
+function groupBy<T, K>(rows: T[], key: (row: T) => K): Map<K, T[]> {
+  const map = new Map<K, T[]>();
+  for (const row of rows) {
+    const k = key(row);
+    const list = map.get(k) ?? [];
+    list.push(row);
+    map.set(k, list);
+  }
+  return map;
 }
 
 async function syncArtistLinks(tx: Parameters<Parameters<typeof db.transaction>[0]>[0], artistId: string, serviceIds: string[], languageIds: string[]) {
@@ -417,7 +454,7 @@ router.get('/admin/artists', requirePermission('artists.manage'), async (req, re
     db.select().from(artists).where(where).orderBy(asc(artists.name)).limit(perPage).offset((page - 1) * perPage),
     db.select({ total: count() }).from(artists).where(where),
   ]);
-  res.json({ data: await Promise.all(rows.map(presentArtist)), meta: meta(page, perPage, Number(total), rows.length) });
+  res.json({ data: await presentArtists(rows), meta: meta(page, perPage, Number(total), rows.length) });
 });
 
 router.get('/admin/artists/:id', requirePermission('artists.manage'), async (req, res) => {
@@ -522,41 +559,69 @@ async function validatePricingRule(rule: ReturnType<typeof parsePricingRule>) {
   });
 }
 
-async function presentRule(rule: typeof pricingRules.$inferSelect) {
-  const named = <T>(rows: Promise<T[]>) => rows.then((r) => r[0] ?? null);
-  const [service, artist, language, sourceLanguage, videoType, performer] = await Promise.all([
-    named(db.select({ id: services.id, name: services.name, slug: services.slug }).from(services).where(eq(services.id, rule.serviceId))),
+/**
+ * Pricing rules with the service, artist, languages, video type and performer they name. Each lookup table is
+ * read once for the whole page (by the ids the rules use) instead of up to six queries per rule.
+ */
+async function presentRules(list: Array<typeof pricingRules.$inferSelect>) {
+  const idsOf = (pick: (r: (typeof list)[number]) => string | null) => [...new Set(list.map(pick).filter((id): id is string => !!id))];
+  const serviceIds = idsOf((r) => r.serviceId);
+  const artistIds = idsOf((r) => r.artistId);
+  const languageIds = idsOf((r) => r.languageId ?? null).concat(idsOf((r) => r.sourceLanguageId ?? null));
+  const videoTypeIds = idsOf((r) => r.videoTypeId ?? null);
+  const performerIds = idsOf((r) => r.performerId ?? null);
+  const [serviceRows, artistRows, languageRows, videoTypeRows, performerRows] = await Promise.all([
+    serviceIds.length ? db.select({ id: services.id, name: services.name, slug: services.slug }).from(services).where(inArray(services.id, serviceIds)) : [],
     // A rule keeps showing the artist it names after they are deleted, so the table can explain why it stopped matching
-    rule.artistId
-      ? named(db.select({ id: artists.id, code: artists.code, name: artists.name, deletedAt: artists.deletedAt }).from(artists).where(eq(artists.id, rule.artistId)))
-      : null,
-    rule.languageId ? named(db.select({ id: languages.id, name: languages.name }).from(languages).where(eq(languages.id, rule.languageId))) : null,
-    rule.sourceLanguageId ? named(db.select({ id: languages.id, name: languages.name }).from(languages).where(eq(languages.id, rule.sourceLanguageId))) : null,
-    rule.videoTypeId ? named(db.select({ id: videoTypes.id, name: videoTypes.name }).from(videoTypes).where(eq(videoTypes.id, rule.videoTypeId))) : null,
-    rule.performerId ? named(db.select({ id: performers.id, code: performers.code, name: performers.name }).from(performers).where(eq(performers.id, rule.performerId))) : null,
+    artistIds.length
+      ? db.select({ id: artists.id, code: artists.code, name: artists.name, deletedAt: artists.deletedAt }).from(artists).where(inArray(artists.id, artistIds))
+      : [],
+    languageIds.length ? db.select({ id: languages.id, name: languages.name }).from(languages).where(inArray(languages.id, languageIds)) : [],
+    videoTypeIds.length ? db.select({ id: videoTypes.id, name: videoTypes.name }).from(videoTypes).where(inArray(videoTypes.id, videoTypeIds)) : [],
+    performerIds.length ? db.select({ id: performers.id, code: performers.code, name: performers.name }).from(performers).where(inArray(performers.id, performerIds)) : [],
   ]);
-  return {
-    id: rule.id,
-    name: rule.name,
-    service,
-    artist: artist ? { id: artist.id, code: artist.code, name: artist.name, deleted_at: iso(artist.deletedAt) } : null,
-    language,
-    source_language: sourceLanguage,
-    video_type: videoType,
-    performer,
-    unit: rule.unit,
-    base_price: money(rule.basePrice),
-    cost_price: moneyOrNull(rule.costPrice),
-    min_quantity: rule.minQuantity,
-    min_duration_minutes: moneyOrNull(rule.minDurationMinutes),
-    max_duration_minutes: moneyOrNull(rule.maxDurationMinutes),
-    effective_from: rule.effectiveFrom,
-    effective_to: rule.effectiveTo,
-    priority: rule.priority,
-    is_active: rule.active,
-    notes: rule.notes,
-    created_at: rule.createdAt.toISOString(),
-  };
+  const byId = <T extends { id: string }>(rows: T[]) => new Map(rows.map((r) => [r.id, r]));
+  const servicesById = byId(serviceRows);
+  const artistsById = byId(artistRows);
+  const languagesById = byId(languageRows);
+  const videoTypesById = byId(videoTypeRows);
+  const performersById = byId(performerRows);
+  const get = <T>(map: Map<string, T>, id: string | null | undefined) => (id ? map.get(id) ?? null : null);
+
+  return list.map((rule) => {
+    const service = get(servicesById, rule.serviceId);
+    const artist = get(artistsById, rule.artistId);
+    const language = get(languagesById, rule.languageId);
+    const sourceLanguage = get(languagesById, rule.sourceLanguageId);
+    const videoType = get(videoTypesById, rule.videoTypeId);
+    const performer = get(performersById, rule.performerId);
+    return {
+      id: rule.id,
+      name: rule.name,
+      service,
+      artist: artist ? { id: artist.id, code: artist.code, name: artist.name, deleted_at: iso(artist.deletedAt) } : null,
+      language,
+      source_language: sourceLanguage,
+      video_type: videoType,
+      performer,
+      unit: rule.unit,
+      base_price: money(rule.basePrice),
+      cost_price: moneyOrNull(rule.costPrice),
+      min_quantity: rule.minQuantity,
+      min_duration_minutes: moneyOrNull(rule.minDurationMinutes),
+      max_duration_minutes: moneyOrNull(rule.maxDurationMinutes),
+      effective_from: rule.effectiveFrom,
+      effective_to: rule.effectiveTo,
+      priority: rule.priority,
+      is_active: rule.active,
+      notes: rule.notes,
+      created_at: rule.createdAt.toISOString(),
+    };
+  });
+}
+
+async function presentRule(rule: typeof pricingRules.$inferSelect) {
+  return (await presentRules([rule]))[0];
 }
 
 async function findRule(id: string) {
@@ -589,7 +654,7 @@ router.get('/admin/pricing-rules', requirePermission('pricing.manage'), async (r
       .offset((page - 1) * perPage),
     db.select({ total: count() }).from(pricingRules).where(where),
   ]);
-  res.json({ data: await Promise.all(rows.map((row) => presentRule(row.rule))), meta: meta(page, perPage, Number(total), rows.length) });
+  res.json({ data: await presentRules(rows.map((row) => row.rule)), meta: meta(page, perPage, Number(total), rows.length) });
 });
 
 router.get('/admin/pricing-rules/:id', requirePermission('pricing.manage'), async (req, res) => {

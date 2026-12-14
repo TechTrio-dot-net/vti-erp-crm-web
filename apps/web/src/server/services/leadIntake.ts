@@ -162,9 +162,9 @@ export async function intakeLead(input: IntakeInput): Promise<IntakeResult> {
   if (input.history) return result;
   const sample = [name, input.phone, input.campaign].filter(Boolean).join(' · ');
   if (result.status === 'created' && result.assignedTo) {
-    void background(notifyAssignees([{ userId: result.assignedTo, count: 1, sample }]), 'Lead notification');
+    void background(notifyAssignees([{ userId: result.assignedTo, count: 1, sample, leadId: result.leadId }]), 'Lead notification');
   } else if (result.status === 'duplicate' && result.assignedTo) {
-    void background(notifyAssignees([{ userId: result.assignedTo, count: 1, sample: `Repeat enquiry: ${sample}` }]), 'Lead notification');
+    void background(notifyAssignees([{ userId: result.assignedTo, count: 1, sample: `Repeat enquiry: ${sample}`, leadId: result.leadId }]), 'Lead notification');
   }
   return result;
 }

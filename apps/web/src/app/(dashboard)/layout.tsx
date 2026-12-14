@@ -10,6 +10,7 @@ import { CRM_ROLES } from "@/lib/crm";
 import { hasMenuSettings, visibleGroups, type Permission } from "@/lib/nav";
 import { api } from "@/lib/api";
 import { useRealtime, type LiveNotification } from "@/lib/realtime";
+import { useNotificationsKey } from "@/lib/notifications";
 import { useMe } from "@/lib/erp/me";
 import { CrmTopBar } from "@/components/crm/CrmTopBar";
 import { LeadDrawer } from "@/components/crm/LeadDrawer";
@@ -131,8 +132,9 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const me = useMe();
 
+  const notificationsKey = useNotificationsKey();
   const { data: notifData } = useQuery({
-    queryKey: ["notifications"],
+    queryKey: notificationsKey,
     queryFn: () => api<Array<{ read: boolean }>>("/notifications"),
     enabled: !!token,
     staleTime: 60_000,

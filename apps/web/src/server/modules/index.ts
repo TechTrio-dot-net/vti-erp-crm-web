@@ -11,6 +11,7 @@ import dashboardRoutes from '../routes/dashboard';
 import clientRoutes from '../routes/clients';
 import projectRoutes from '../routes/projects';
 import taskRoutes from '../routes/tasks';
+import { employeeTasksRouter, projectBoardRouter } from '../routes/taskBoards';
 import timeEntryRoutes from '../routes/timeEntries';
 import fileRoutes from '../routes/files';
 import contentCalendarRoutes from '../routes/contentCalendar';
@@ -80,6 +81,9 @@ export function setupModules(app: Express) {
   // Product module (blueprint: /projects, /tasks)
   app.use('/api/projects', projectRoutes);
   app.use('/api/tasks', taskRoutes);
+  // The main Project Task Board and every employee's own task board
+  app.use('/api/project-board', projectBoardRouter);
+  app.use('/api/employee-tasks', employeeTasksRouter);
 
   // Marketing
   app.use('/api/content-calendar', contentCalendarRoutes);

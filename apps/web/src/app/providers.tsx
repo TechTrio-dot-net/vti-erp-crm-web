@@ -1,8 +1,29 @@
 "use client";
 
-import { MutationCache, QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { useState } from "react";
+import { MutationCache, QueryClient, QueryClientProvider, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useState } from "react";
 import { toast } from "sonner";
+import { useAuthStore } from "@/store/auth";
+
+/**
+ * Cached data belongs to the person who fetched it. When the signed-in user changes (sign out, an expired session,
+ * another account signing in on the same browser) everything cached is dropped, so nobody ever sees the previous
+ * person's notifications, tasks or counts while their own load.
+ */
+function ClearCacheOnUserChange() {
+  const queryClient = useQueryClient();
+  useEffect(() => {
+    let current = useAuthStore.getState().user?.id ?? null;
+    return useAuthStore.subscribe((state) => {
+      const next = state.user?.id ?? null;
+      if (next === current) return;
+      const previous = current;
+      current = next;
+      if (previous) queryClient.clear();
+    });
+  }, [queryClient]);
+  return null;
+}
 
 export function Providers({ children }: { children: React.ReactNode }) {
   const [queryClient] = useState(
@@ -32,6 +53,7 @@ export function Providers({ children }: { children: React.ReactNode }) {
   );
   return (
     <QueryClientProvider client={queryClient}>
+      <ClearCacheOnUserChange />
       {children}
     </QueryClientProvider>
   );

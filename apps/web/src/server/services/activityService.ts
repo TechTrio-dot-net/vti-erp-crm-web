@@ -1,5 +1,6 @@
 import { db } from '../db/index';
 import { activities, notifications } from '../db/schema';
+import { chunk } from '../lib/batch';
 
 export async function logActivity(params: {
   projectId?: string;
@@ -45,4 +46,21 @@ export async function notifyUsers(
   const rows = unique.map((userId) => ({ userId, ...notification }));
   if (notification.dedupeKey) await db.insert(notifications).values(rows).onConflictDoNothing();
   else await db.insert(notifications).values(rows);
+}
+
+type NotificationInput = Parameters<typeof notifyUsers>[1];
+
+/**
+ * notifyUsers for many notifications at once: a single INSERT (per thousand rows) instead of one per
+ * notification. Rows with a dedupeKey skip duplicates exactly as notifyUsers does; rows without one are
+ * inserted as-is.
+ */
+export async function notifyMany(items: Array<{ userIds: string[]; notification: NotificationInput }>): Promise<void> {
+  const deduped: Array<typeof notifications.$inferInsert> = [];
+  const plain: Array<typeof notifications.$inferInsert> = [];
+  for (const { userIds, notification } of items) {
+    for (const userId of new Set(userIds.filter(Boolean))) (notification.dedupeKey ? deduped : plain).push({ userId, ...notification });
+  }
+  for (const part of chunk(deduped)) await db.insert(notifications).values(part).onConflictDoNothing();
+  for (const part of chunk(plain)) await db.insert(notifications).values(part);
 }

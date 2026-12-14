@@ -1,7 +1,8 @@
 import { Router } from 'express';
-import { and, asc, count, desc, eq, gte, ilike, inArray, lte, sql } from 'drizzle-orm';
+import { and, asc, count, desc, eq, gte, ilike, inArray, like, lte, sql } from 'drizzle-orm';
 import { db } from '../../db/index';
 import { activityLogs, companySettings, roles, users, type SettingType } from '../../db/schema';
+import { firstFree, likePrefix } from '../../lib/batch';
 import { isUuid } from '../../lib/http';
 import { ALL_PERMISSIONS, PERMISSIONS, isSuperRole } from '../../lib/erpPermissions';
 import { invalidateAuthUser } from '../../lib/auth';
@@ -9,7 +10,7 @@ import { logActivity } from '../activity';
 import { erpUser, invalidateRoleCache, requirePermission, requireAnyPermission, type ErpUser } from '../context';
 import { ValidationError, conflict, notFound } from '../errors';
 import { Input, likePattern, meta, pageQuery, searchTerm } from '../input';
-import { allSettings, flushSettings } from '../settings';
+import { allSettings, flushSettings, writeSettings } from '../settings';
 import { endOfDay, startOfDay } from '../time';
 
 const router = Router();
@@ -114,11 +115,7 @@ router.put('/admin/settings', requireAnyPermission('settings.company', 'settings
   }
   if (Object.keys(errors).length) throw ValidationError.of(errors);
 
-  await db.transaction(async (tx) => {
-    for (const [key, value] of Object.entries(clean)) {
-      await tx.update(companySettings).set({ value: value as never, updatedAt: new Date() }).where(eq(companySettings.key, key));
-    }
-  });
+  await writeSettings(db, clean);
   flushSettings();
   await allSettings();
   await logActivity(req, 'updated', 'Company settings updated', null, { keys: Object.keys(clean) });
@@ -235,9 +232,9 @@ function parseRole(body: unknown) {
 /** Custom role slugs are upper-case like the system roles, e.g. COORDINATION */
 async function uniqueRoleSlug(name: string): Promise<string> {
   const base = name.toUpperCase().replace(/[^A-Z0-9]+/g, '_').replace(/^_+|_+$/g, '') || 'ROLE';
-  let slug = base;
-  for (let i = 2; (await db.select({ id: roles.id }).from(roles).where(eq(roles.slug, slug)).limit(1)).length; i++) slug = `${base}_${i}`;
-  return slug;
+  // One query for every slug that could clash, instead of one query per candidate
+  const taken = await db.select({ slug: roles.slug }).from(roles).where(like(roles.slug, `${likePrefix(base)}%`));
+  return firstFree(base, '_', taken.map((r) => r.slug));
 }
 
 router.get('/admin/roles', requirePermission('roles.manage'), async (_req, res) => {

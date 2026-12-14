@@ -2,6 +2,7 @@ import { and, eq, inArray, sql } from 'drizzle-orm';
 import { db } from '../db/index';
 import { projects, tasks, type ProjectStatus, type ProjectWorkflowStep, type TaskStatus, type WorkflowStatus } from '../db/schema';
 import { orderSteps, stepTaskTitle } from '../../lib/projectWorkflow';
+import { caseWhen, chunk } from './batch';
 import { emitKanbanUpdated } from './realtime';
 
 /**
@@ -75,9 +76,18 @@ export async function retitleStepTasks(tx: Tx | typeof db, projectId: string, it
     .select({ id: tasks.id, title: tasks.title, step: tasks.workflowStep, itemNo: sql<number>`coalesce(${tasks.itemNo}, 1)` })
     .from(tasks)
     .where(and(eq(tasks.projectId, projectId), sql`${tasks.workflowStep} IS NOT NULL`));
-  for (const r of rows) {
-    const title = stepTaskTitle(r.step!, r.itemNo, itemCount, unit);
-    if (title !== r.title) await tx.update(tasks).set({ title, itemNo: r.itemNo }).where(eq(tasks.id, r.id));
+  const renamed = rows
+    .map((r) => ({ id: r.id, title: stepTaskTitle(r.step!, r.itemNo, itemCount, unit), old: r.title }))
+    .filter((r) => r.title !== r.old);
+  // One UPDATE per thousand tasks (a CASE on the id) instead of one per task
+  for (const part of chunk(renamed)) {
+    await tx
+      .update(tasks)
+      .set({
+        title: caseWhen(tasks.id, part.map((r) => [r.id, r.title]), tasks.title),
+        itemNo: sql`coalesce(${tasks.itemNo}, 1)`,
+      })
+      .where(inArray(tasks.id, part.map((r) => r.id)));
   }
 }
 
