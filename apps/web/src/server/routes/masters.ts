@@ -107,7 +107,8 @@ crud('/divisions', divisions as never, ['name', 'description', 'active'], roleOr
 crud(
   '/departments',
   departments as never,
-  ['name', 'code', 'divisionId', 'description', 'active'],
+  // managerId: the department head, who may decide its employees' leave (leave.approve_team)
+  ['name', 'code', 'divisionId', 'description', 'active', 'managerId'],
   roleOrPermission(HR_ROLES, 'departments.manage'),
   'department',
   (q) => (typeof q.divisionId === 'string' && q.divisionId ? eq(departments.divisionId, q.divisionId) : undefined)

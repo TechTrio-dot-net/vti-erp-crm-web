@@ -11,6 +11,8 @@ import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "
 import { toast } from "sonner";
 import { AlertTriangle, Archive, Briefcase, CalendarDays, Check, ClipboardList, Clock, FolderOpen, MessageSquareText, Pencil, Plus, RotateCcw, X } from "lucide-react";
 import { EMPLOYEE_TASK_FILTERS, TASK_PRIORITIES, type EmployeeTaskFilter } from "@/lib/projectBoard";
+import { useStaffLeave } from "@/lib/leave";
+import { LeaveClashWarning, OnLeaveBadge } from "@/components/leave/StaffLeaveHints";
 import { deadlineLabel, formatDateTime, formatDay, hmIn, ymdIn } from "./TaskBoardTabs";
 
 // ─── Types (the API in server/services/employeeTasks.ts) ─────────────────────
@@ -214,8 +216,9 @@ function TaskCheckbox({ task, toggle, isBusy }: { task: EmployeeTask } & ReturnT
 
 // ─── Add Task ────────────────────────────────────────────────────────────────
 
-function TaskEditor({ userId, onDone }: { userId: string; onDone: () => void }) {
+function TaskEditor({ userId, name, onDone }: { userId: string; name?: string; onDone: () => void }) {
   const invalidate = useInvalidate();
+  const { data: staffLeave } = useStaffLeave();
   const [description, setDescription] = useState("");
   const [more, setMore] = useState(false);
   const [date, setDate] = useState("");
@@ -303,6 +306,7 @@ function TaskEditor({ userId, onDone }: { userId: string; onDone: () => void }) 
           </button>
         )}
       </div>
+      <LeaveClashWarning leaves={staffLeave?.leaves} userId={userId} today={staffLeave?.today} deadlineDay={date || null} name={name} />
       {more && (
         <div className="grid gap-2 sm:grid-cols-3">
           <select value={serviceId} onChange={(e) => setServiceId(e.target.value)} aria-label="Service" className={smallField}>
@@ -578,6 +582,8 @@ function TaskDialog({ taskId, startEditing, onClose, onReason }: { taskId: strin
     queryFn: () => api<Array<{ id: string; name: string; role?: string }>>("/users/directory"),
     enabled: !!task?.permissions.canReassign && editing,
   });
+  const { data: staffLeave } = useStaffLeave();
+  const onLeaveToday = (id: string) => !!staffLeave?.leaves.some((l) => l.userId === id && l.leaveDays.includes(staffLeave.today));
 
   const form = draft ?? (task ? formFrom(task) : null);
   const setForm = (update: (f: TaskForm) => TaskForm) =>
@@ -683,8 +689,19 @@ function TaskDialog({ taskId, startEditing, onClose, onReason }: { taskId: strin
                       <Label htmlFor="et-assignee">Assigned to</Label>
                       <select id="et-assignee" value={form.assignedTo} onChange={set("assignedTo")} className={fieldCls}>
                         {task.assignedTo && !(people ?? []).some((x) => x.id === task.assignedTo!.id) && <option value={task.assignedTo.id}>{task.assignedTo.name}</option>}
-                        {(people ?? []).filter((x) => x.role !== "CLIENT").map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
+                        {(people ?? []).filter((x) => x.role !== "CLIENT").map((x) => <option key={x.id} value={x.id}>{x.name}{onLeaveToday(x.id) ? " (on leave)" : ""}</option>)}
                       </select>
+                    </div>
+                  )}
+                  {editing && form.assignedTo && (
+                    <div className="col-span-2">
+                      <LeaveClashWarning
+                        leaves={staffLeave?.leaves}
+                        userId={form.assignedTo}
+                        today={staffLeave?.today}
+                        deadlineDay={form.date || null}
+                        name={(people ?? []).find((x) => x.id === form.assignedTo)?.name ?? task.assignedTo?.name ?? undefined}
+                      />
                     </div>
                   )}
                   <div className="col-span-2 space-y-1.5">
@@ -816,6 +833,7 @@ export function EmployeeTaskBoard({ userId, initialTaskId, subtitle }: { userId:
   const [serviceId, setServiceId] = useState("");
   const [showArchived, setShowArchived] = useState(false);
   const [adding, setAdding] = useState(false);
+  const { data: staffLeave } = useStaffLeave();
   const [openTask, setOpenTask] = useState<{ id: string; edit: boolean } | null>(initialTaskId ? { id: initialTaskId, edit: false } : null);
   const [reasonFor, setReasonFor] = useState<EmployeeTask | null>(null);
   // A notification link to another task while this board is already open (?task= changes) opens that task too
@@ -859,7 +877,10 @@ export function EmployeeTaskBoard({ userId, initialTaskId, subtitle }: { userId:
     <section className="card min-w-0 space-y-4 p-4 sm:p-5" aria-label="Employee task board">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0">
-          <h2 className="text-lg font-semibold">{data ? (userId === "me" ? "My Task Board" : `${data.employee.name}'s Task Board`) : <Skeleton className="h-6 w-48" />}</h2>
+          <h2 className="flex flex-wrap items-center gap-2 text-lg font-semibold">
+            {data ? (userId === "me" ? "My Task Board" : `${data.employee.name}'s Task Board`) : <Skeleton className="h-6 w-48" />}
+            {data && userId !== "me" && <OnLeaveBadge leaves={staffLeave?.leaves} userId={data.employee.id} today={staffLeave?.today} />}
+          </h2>
           <p className="text-sm text-muted-foreground">{data ? subtitle ?? data.employee.roleName : " "}</p>
         </div>
         {canAdd && (
@@ -929,7 +950,7 @@ export function EmployeeTaskBoard({ userId, initialTaskId, subtitle }: { userId:
       </div>
 
       <div className="grid gap-2.5 2xl:grid-cols-2">
-        {adding && data && <div className="2xl:col-span-2"><TaskEditor userId={data.employee.id} onDone={() => setAdding(false)} /></div>}
+        {adding && data && <div className="2xl:col-span-2"><TaskEditor userId={data.employee.id} name={data.employee.name} onDone={() => setAdding(false)} /></div>}
         {isLoading && [0, 1, 2].map((i) => <Skeleton key={i} className="h-24 w-full rounded-xl" />)}
         {data?.tasks.map((t) => (
           <TaskCard

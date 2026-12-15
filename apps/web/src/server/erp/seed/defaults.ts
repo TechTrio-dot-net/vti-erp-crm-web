@@ -1,7 +1,8 @@
 import { sql } from 'drizzle-orm';
 import { db } from '../../db/index';
-import { companySettings, roles, type SettingType } from '../../db/schema';
+import { companySettings, leaveTypes, roles, type SettingType } from '../../db/schema';
 import { SYSTEM_ROLES } from '../../lib/erpPermissions';
+import { todayLocal } from '../../lib/crm';
 import { invalidateRoleCache } from '../context';
 import { flushSettings } from '../settings';
 import { ensureAddedServices, ensureVideoEditingService } from './catalog';
@@ -49,6 +50,21 @@ export const SETTINGS: [string, string, SettingType, string, unknown][] = [
   ['business_report', 'business_report.snapshot_time', 'string', 'Time the day is finalized (HH:MM, business timezone)', '23:59'],
   ['business_report', 'business_report.email_enabled', 'boolean', 'Email the finalized report', false],
   ['business_report', 'business_report.email_recipients', 'list', 'Email the finalized report to', []],
+
+  // Leave policy. Not in Admin → Settings: HR edits these in Leave Settings (leave.settings).
+  ['leave', 'leave.weekly_offs', 'list', 'Weekly off days (0 = Sunday … 6 = Saturday)', [0]],
+  ['leave', 'leave.max_backdate_days', 'number', 'How many days back an employee may apply for leave', 30],
+  ['leave', 'leave.max_advance_days', 'number', 'How many days ahead an employee may apply for leave', 365],
+  // Absences without approved leave count as unpaid from this date on. Defaults to the day the setting is first
+  // created (the deploy), so days before the rule existed are never charged.
+  ['leave', 'leave.unpaid_from', 'string', 'Count absences without approved leave as unpaid from (YYYY-MM-DD)', todayLocal()],
+];
+
+/** code, name, paid, yearly entitlement (null: no balance kept), order. HR edits them in Leave Settings. */
+export const LEAVE_TYPES: [string, string, boolean, number | null, number][] = [
+  ['PRIVILEGE', 'Privilege Leave', true, 15, 1],
+  ['CASUAL', 'Casual Leave', true, 7, 2],
+  ['SICK', 'Sick Leave', true, 7, 3],
 ];
 
 /**
@@ -69,6 +85,12 @@ export async function ensureErpDefaults(): Promise<void> {
       target: companySettings.key,
       set: { group: sql`excluded."group"`, type: sql`excluded."type"`, label: sql`excluded."label"`, sortOrder: sql`excluded."sort_order"` },
     });
+
+  // Missing leave types only: names, entitlements and switched-off types HR changed stay as they are
+  await db
+    .insert(leaveTypes)
+    .values(LEAVE_TYPES.map(([code, name, isPaid, annualQuota, sortOrder]) => ({ code, name, isPaid, annualQuota, sortOrder })))
+    .onConflictDoNothing({ target: leaveTypes.code });
 
   await ensureAddedServices();
   await ensureVideoEditingService();

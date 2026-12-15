@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import { sql } from 'drizzle-orm';
+import { and, sql } from 'drizzle-orm';
 import { actingAsRole, api, as, db, eq, resetDb, type Actor } from './harness';
 import { activities, clients, notifications, projects, tasks } from '../src/server/db/schema';
 import { signAccessToken } from '../src/server/lib/auth';
@@ -55,6 +55,12 @@ describe('Production workflow', () => {
   const start = (who: Actor, taskId: string) => as(who).post(`/api/production/tasks/${taskId}/start`);
   const submit = (who: Actor, taskId: string, body: object) => as(who).post(`/api/production/tasks/${taskId}/submit`).send(body);
   const approve = (taskId: string, body: object = {}) => as(coordinator).post(`/api/production/tasks/${taskId}/approve`).send(body);
+  /** Coordination confirms completion on the task board (nothing completes a project by itself) */
+  const completeProject = async (projectId: string) => {
+    await as(coordinator).post(`/api/project-board/${projectId}/complete`).send({ confirmIncomplete: true }).expect(200);
+    const [p] = await db.select({ status: projects.projectStatus }).from(projects).where(eq(projects.id, projectId));
+    expect(p.status).toBe('COMPLETED');
+  };
   const revise = (taskId: string, feedback: string) => as(coordinator).post(`/api/production/tasks/${taskId}/request-revision`).send({ feedback });
   const detail = async (who: Actor, taskId: string) => (await as(who).get(`/api/production/tasks/${taskId}`).expect(200)).body;
   const uploadTo = (who: Actor, projectId: string, taskId: string | null, filename: string, contentType: string, body = 'demo bytes') => {
@@ -184,6 +190,12 @@ describe('Production workflow', () => {
     const download = await as(coordinator).get(`/api/production/files/${cut2.id}?download=1`).buffer(true).expect(200);
     expect(download.headers['content-disposition']).toContain('attachment');
     expect(Buffer.from(download.body).toString()).toBe('video-two');
+    // Every task is done, but only coordination completes the project, and coordination is told it is ready
+    const [ready] = await db.select({ status: projects.projectStatus }).from(projects).where(eq(projects.id, project.id));
+    expect(ready.status).toBe('ACTIVE');
+    const [readyNote] = await db.select().from(notifications).where(and(eq(notifications.userId, coordinator.userId), eq(notifications.type, 'project-ready')));
+    expect(readyNote?.link).toBe(`/tasks?project=${project.id}`);
+    await completeProject(project.id);
     const [done] = await db.select({ status: projects.projectStatus }).from(projects).where(eq(projects.id, project.id));
     expect(done.status).toBe('COMPLETED');
 
@@ -235,7 +247,8 @@ describe('Production workflow', () => {
     const all = await db.select().from(tasks).where(eq(tasks.projectId, project.id));
     expect(all.map((t) => t.workflowStep)).toEqual(['recording']);
     const [p] = await db.select({ status: projects.projectStatus, workflow: projects.workflow }).from(projects).where(eq(projects.id, project.id));
-    expect(p.status).toBe('COMPLETED');
+    expect(p.status).toBe('ACTIVE');
+    await completeProject(project.id);
     expect(p.workflow.map((s) => s.key)).toEqual(['recording']);
   });
 
@@ -264,7 +277,8 @@ describe('Production workflow', () => {
     await submit(editor, mix.id, { fileIds: [final.id] }).expect(201);
     await approve(mix.id).expect(200);
     const [p] = await db.select({ status: projects.projectStatus }).from(projects).where(eq(projects.id, project.id));
-    expect(p.status).toBe('COMPLETED');
+    expect(p.status).toBe('ACTIVE');
+    await completeProject(project.id);
   });
 
   it('Scenario 4: gives each of several employees only their own tasks and counts them right', async () => {

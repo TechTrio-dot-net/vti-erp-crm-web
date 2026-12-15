@@ -11,6 +11,7 @@ import { ErrorState, LoadingBlock, PageHeader, StatCard } from "@/components/crm
 import { Button } from "@/components/ui/button";
 import { formatDuration } from "@/components/tasks/TaskTimeTracking";
 import { AttendanceCard, LiveTimer, type TaskRow, type Timing } from "@/components/production/shared";
+import { LeaveDashboardWidget } from "@/components/leave/LeaveDashboardWidget";
 
 type Dashboard = {
   role: string;
@@ -48,6 +49,7 @@ export default function MyProductionPage() {
         <Button variant="outline" onClick={toBoard}>Open Tasks board</Button>
         {canMonitorProduction(role) && <Button variant="outline" onClick={() => router.push("/production/manage")}>Production control</Button>}
       </PageHeader>
+      <LeaveDashboardWidget />
 
       <div className="grid grid-cols-2 md:grid-cols-4 xl:grid-cols-8 gap-4">
         <StatCard label="Assigned" value={c.total} icon={ListTodo} tone="blue" onClick={toBoard} />

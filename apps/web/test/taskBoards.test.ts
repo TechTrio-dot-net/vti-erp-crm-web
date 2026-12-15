@@ -1,8 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { sql } from 'drizzle-orm';
 import { actingAsRole, as, db, eq, resetDb, type Actor } from './harness';
-import { activities, clients, notifications, projectStageTransitions, projects, services, taskOverdueReasons, tasks } from '../src/server/db/schema';
-import { PROJECT_BOARD_STAGES } from '../src/lib/projectBoard';
+import { activities, clients, notifications, projects, services, taskOverdueReasons, tasks } from '../src/server/db/schema';
 import { runDeadlineReminders } from '../src/server/jobs/deadlineReminder';
 
 async function newClient(name = 'Garg Furnishings') {
@@ -16,118 +15,7 @@ async function newClient(name = 'Garg Furnishings') {
 const ymd = (d: Date) => d.toISOString().slice(0, 10);
 const daysFromNow = (n: number) => ymd(new Date(Date.now() + n * 86_400_000));
 
-describe('Project Task Board', () => {
-  let superAdmin: Actor;
-  let coordinator: Actor;
-  let writer: Actor;
-  let bdm: Actor;
-
-  beforeEach(async () => {
-    await resetDb();
-    superAdmin = await actingAsRole('SUPER_ADMIN');
-    coordinator = await actingAsRole('VTI_COORDINATION', { name: 'Coord' });
-    writer = await actingAsRole('SCRIPT_WRITER', { name: 'Sam Writer' });
-    bdm = await actingAsRole('SALES', { name: 'Bina BDM' });
-  });
-
-  async function newProject(name: string, itemCount = 1) {
-    const clientId = await newClient(`${name} Co`);
-    const { body } = await as(superAdmin)
-      .post('/api/projects')
-      .send({ projectName: name, clientId, workflow: ['script', 'shoot', 'video_edit'], projectType: 'video', itemCount })
-      .expect(201);
-    return body as { id: string };
-  }
-
-  it('has the seven columns in order and no Backlog', () => {
-    expect(PROJECT_BOARD_STAGES.map((s) => s.label)).toEqual(['To-Do', 'Script', 'Shoot', 'Edit', 'Client Approval', 'Changes', 'Completed']);
-    expect(PROJECT_BOARD_STAGES.some((s) => s.key === ('BACKLOG' as string))).toBe(false);
-  });
-
-  it('shows a project with Script, Shoot and Edit tasks once, in To-Do', async () => {
-    const project = await newProject('Ashish Garg');
-    const stepTasks = await db.select().from(tasks).where(eq(tasks.projectId, project.id));
-    expect(stepTasks.map((t) => t.workflowStep).sort()).toEqual(['script', 'shoot', 'video_edit']);
-
-    const { body } = await as(coordinator).get('/api/project-board').expect(200);
-    const cards = body.projects.filter((p: { id: string }) => p.id === project.id);
-    expect(cards).toHaveLength(1);
-    expect(cards[0]).toMatchObject({ projectName: 'Ashish Garg', boardStage: 'TO_DO' });
-    expect(body.canMove).toBe(true);
-  });
-
-  it('hides on-hold projects and keeps one card per bulk order', async () => {
-    const bulk = await newProject('Bulk Order', 20);
-    const paused = await newProject('Paused');
-    await db.update(projects).set({ projectStatus: 'ON_HOLD' }).where(eq(projects.id, paused.id));
-    const { body } = await as(coordinator).get('/api/project-board').expect(200);
-    const ids = body.projects.map((p: { id: string }) => p.id);
-    expect(ids.filter((id: string) => id === bulk.id)).toHaveLength(1);
-    expect(ids).not.toContain(paused.id);
-    const card = body.projects.find((p: { id: string }) => p.id === bulk.id);
-    expect(card.progress).toMatchObject({ itemsTotal: 20, itemsDone: 0 });
-    expect(card.progress.steps.map((s: { label: string }) => s.label)).toEqual(['Script', 'Shoot', 'Video Edit']);
-  });
-
-  it('never moves the card when production work completes', async () => {
-    const project = await newProject('Hotel Campaign', 2);
-    // Every production task done (all 2 videos delivered)
-    await db.update(tasks).set({ status: 'COMPLETED', completedAt: new Date() }).where(eq(tasks.projectId, project.id));
-    for (const t of await db.select().from(tasks).where(eq(tasks.projectId, project.id))) {
-      await as(coordinator).patch(`/api/tasks/${t.id}/reorder`).send({ status: 'COMPLETED' }).expect(200);
-    }
-    const [row] = await db.select({ stage: projects.boardStage }).from(projects).where(eq(projects.id, project.id));
-    expect(row.stage).toBe('TO_DO');
-    const { body } = await as(coordinator).get(`/api/project-board/${project.id}`).expect(200);
-    expect(body.progress).toMatchObject({ itemsTotal: 2, itemsDone: 2, openTasks: 0 });
-  });
-
-  it('moves any column to any column by hand, with the history and progress recorded', async () => {
-    const project = await newProject('Travel Campaign');
-    await as(coordinator).patch(`/api/project-board/${project.id}/stage`).send({ stage: 'EDIT' }).expect(200);
-    await as(coordinator).patch(`/api/project-board/${project.id}/stage`).send({ stage: 'SCRIPT' }).expect(200);
-    await as(superAdmin).patch(`/api/project-board/${project.id}/stage`).send({ stage: 'CLIENT_APPROVAL' }).expect(200);
-    await as(superAdmin).patch(`/api/project-board/${project.id}/stage`).send({ stage: 'CHANGES' }).expect(200);
-    const history = await db.select().from(projectStageTransitions).where(eq(projectStageTransitions.projectId, project.id));
-    expect(history.map((h) => `${h.fromStage}>${h.toStage}`).sort()).toEqual(['CLIENT_APPROVAL>CHANGES', 'EDIT>SCRIPT', 'SCRIPT>CLIENT_APPROVAL', 'TO_DO>EDIT'].sort());
-    expect(history.every((h) => h.movedBy && (h.progress as { itemsTotal?: number }).itemsTotal === 1)).toBe(true);
-    const { body } = await as(coordinator).get(`/api/project-board/${project.id}`).expect(200);
-    expect(body.transitions[0]).toMatchObject({ fromStage: 'CLIENT_APPROVAL', toStage: 'CHANGES' });
-  });
-
-  it('asks before completing a project with open work, and leaves its tasks alone either way', async () => {
-    const project = await newProject('Fashion Campaign', 20);
-    // 15 of 20 videos fully done
-    await db.execute(sql`UPDATE tasks SET status = 'COMPLETED', completed_at = now() WHERE project_id = ${project.id} AND item_no <= 15`);
-    const refused = await as(coordinator).patch(`/api/project-board/${project.id}/stage`).send({ stage: 'COMPLETED' }).expect(409);
-    expect(refused.body).toMatchObject({ code: 'INCOMPLETE', itemsTotal: 20, itemsDone: 15, pendingItems: 5 });
-
-    await as(coordinator).patch(`/api/project-board/${project.id}/stage`).send({ stage: 'COMPLETED', confirmIncomplete: true }).expect(200);
-    const open = await db.select().from(tasks).where(sql`${tasks.projectId} = ${project.id} AND ${tasks.status} <> 'COMPLETED'`);
-    expect(open).toHaveLength(15); // 5 items × 3 steps, untouched
-
-    // Back out of Completed: nothing reopens
-    await db.update(tasks).set({ status: 'COMPLETED' }).where(eq(tasks.projectId, project.id));
-    await as(coordinator).patch(`/api/project-board/${project.id}/stage`).send({ stage: 'EDIT' }).expect(200);
-    const stillDone = await db.select().from(tasks).where(sql`${tasks.projectId} = ${project.id} AND ${tasks.status} = 'COMPLETED'`);
-    expect(stillDone).toHaveLength(60);
-  });
-
-  it('lets only coordination and admins move cards, and shows staff only their own projects', async () => {
-    const mine = await newProject('Writer Project');
-    const other = await newProject('Other Project');
-    const [script] = await db.select().from(tasks).where(sql`${tasks.projectId} = ${mine.id} AND ${tasks.workflowStep} = 'script'`);
-    await db.update(tasks).set({ assignedTo: writer.userId }).where(eq(tasks.id, script.id));
-
-    await as(writer).patch(`/api/project-board/${mine.id}/stage`).send({ stage: 'SCRIPT' }).expect(403);
-    await as(bdm).patch(`/api/project-board/${mine.id}/stage`).send({ stage: 'SCRIPT' }).expect(403);
-    const { body } = await as(writer).get('/api/project-board').expect(200);
-    expect(body.canMove).toBe(false);
-    expect(body.projects.map((p: { id: string }) => p.id)).toEqual([mine.id]);
-    await as(writer).get(`/api/project-board/${other.id}`).expect(403);
-    await as(coordinator).patch(`/api/project-board/${mine.id}/stage`).send({ stage: 'BACKLOG' }).expect(400);
-  });
-});
+// The Project Task Board itself (deliverables, manual task cards, role visibility) is in deliverableBoard.test.ts
 
 describe('Employee task boards', () => {
   let superAdmin: Actor;

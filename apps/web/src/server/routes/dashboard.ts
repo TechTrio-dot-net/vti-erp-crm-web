@@ -5,6 +5,7 @@ import { activities, adCampaigns, clients, contentCalendar, invoices, leads, not
 import { authMiddleware, requireRole, AuthRequest } from '../lib/auth';
 import { sendError } from '../lib/http';
 import { inClientProjects, inMemberProjects, pick } from '../lib/scopes';
+import { visibleProjects, visibleTasks, workScopeOf } from '../lib/workScope';
 import { toApi } from '../lib/serialize';
 
 const router = Router();
@@ -32,16 +33,18 @@ function teamWorkloadQuery() {
 
 router.get('/team', async (req: AuthRequest, res) => {
   try {
+    // Counts cover only the work the user may see (lib/workScope): staff count their own tasks and projects
+    const me = { id: req.user!.id, role: req.user!.role };
+    const seesAll = workScopeOf(me.role) === 'all';
     const projectScope: SQL[] = [eq(projects.projectStatus, 'ACTIVE')];
-    if (TEAM_FILTERED_ROLES.includes(req.user!.role)) {
-      projectScope.push(inMemberProjects(projects.id, req.user!.id));
-    }
+    const ownProjects = visibleProjects(projects.id, me);
+    if (ownProjects) projectScope.push(ownProjects);
     const visibleActiveProjects = db.select({ id: projects.id }).from(projects).where(and(...projectScope));
     const openTasksIn = (extra: SQL) =>
       db
         .select({ count: count() })
         .from(tasks)
-        .where(and(inArray(tasks.projectId, visibleActiveProjects), ne(tasks.status, 'COMPLETED'), extra));
+        .where(and(inArray(tasks.projectId, visibleActiveProjects), ne(tasks.status, 'COMPLETED'), visibleTasks(tasks.assignedTo, tasks.projectId, me), extra));
 
     const today = new Date();
     today.setHours(0, 0, 0, 0);
@@ -52,7 +55,8 @@ router.get('/team', async (req: AuthRequest, res) => {
       db.select({ count: count() }).from(projects).where(and(...projectScope)),
       openTasksIn(and(gte(tasks.deadline, today), lt(tasks.deadline, tomorrow))!),
       openTasksIn(lt(tasks.deadline, today)),
-      teamWorkloadQuery(),
+      // Everyone's workload is for those who manage the team
+      seesAll ? teamWorkloadQuery() : Promise.resolve([]),
       db.query.timeEntries.findMany({
         where: eq(timeEntries.userId, req.user!.id),
         with: { task: pick.taskTitle },

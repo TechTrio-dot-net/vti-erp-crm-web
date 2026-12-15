@@ -5,13 +5,13 @@ import { db } from '../db/index';
 import { clients, files, projects, tasks } from '../db/schema';
 import { authMiddleware, AuthRequest } from '../lib/auth';
 import { optionalDate, optionalId, sendError } from '../lib/http';
-import { inClientProjects, inBdmProjects, inMemberProjects, pick } from '../lib/scopes';
+import { inClientProjects, pick } from '../lib/scopes';
+import { visibleProjects, visibleTasks } from '../lib/workScope';
 import { toApi } from '../lib/serialize';
 
 const router = Router();
 router.use(authMiddleware);
 
-const MEMBER_SCOPED_ROLES = ['DEVELOPER', 'DESIGNER', 'TEAM_MEMBER', 'MARKETING', 'ADS_TEAM', 'SUPPORT'];
 
 router.get('/', async (req: AuthRequest, res) => {
   try {
@@ -21,21 +21,18 @@ router.get('/', async (req: AuthRequest, res) => {
       return res.json({ projects: [], tasks: [], files: [], clients: [] });
     }
 
-    // Same project visibility as the project list
+    // Same visibility as the task board (lib/workScope): staff find only the work assigned to them
     const role = req.user!.role;
-    const projectScope = (column: PgColumn): SQL | undefined => {
-      if (role === 'CLIENT') return inClientProjects(column, req.user!.clientId);
-      if (MEMBER_SCOPED_ROLES.includes(role)) return inMemberProjects(column, req.user!.id);
-      if (role === 'SALES') return inBdmProjects(column, req.user!.id);
-      return undefined;
-    };
+    const me = { id: req.user!.id, role };
+    const projectScope = (column: PgColumn): SQL | undefined =>
+      role === 'CLIENT' ? inClientProjects(column, req.user!.clientId) : visibleProjects(column, me);
 
     // Case-insensitive substring match; escape LIKE wildcards in user input
     const pattern = `%${query.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
 
     const taskConditions: (SQL | undefined)[] = [
       or(ilike(tasks.title, pattern), ilike(tasks.description, pattern)),
-      projectScope(tasks.projectId),
+      role === 'CLIENT' ? projectScope(tasks.projectId) : visibleTasks(tasks.assignedTo, tasks.projectId, me),
     ];
     const assignedTo = optionalId(req.query.assignedTo, 'assignedTo');
     const deadline = optionalDate(req.query.deadline, 'deadline');

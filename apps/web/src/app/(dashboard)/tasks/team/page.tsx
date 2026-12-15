@@ -11,6 +11,8 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { ChevronRight, Clock, Users } from "lucide-react";
 import { EmployeeTaskBoard } from "@/components/tasks/EmployeeTaskBoard";
 import { TaskBoardTabs, formatDay } from "@/components/tasks/TaskBoardTabs";
+import { useStaffLeave } from "@/lib/leave";
+import { OnLeaveBadge } from "@/components/leave/StaffLeaveHints";
 
 type RoleOption = { slug: string; name: string; employees: number };
 type Employee = { id: string; name: string; initials: string | null; role: string; pending: number; overdue: number };
@@ -55,6 +57,8 @@ export default function AssignTaskPage() {
     queryFn: () => api<ExtensionRequest[]>("/employee-tasks/extension-requests"),
     enabled: manager,
   });
+
+  const { data: staffLeave } = useStaffLeave();
 
   if (!manager) return null;
   const roleName = roles?.find((r) => r.slug === selectedRole)?.name ?? selectedRole;
@@ -131,6 +135,7 @@ export default function AssignTaskPage() {
                   <span className="text-xs text-muted-foreground">
                     {e.pending} pending{e.overdue > 0 && <span className="font-semibold text-red-600"> · {e.overdue} overdue</span>}
                   </span>
+                  <span className="mt-1 block empty:hidden"><OnLeaveBadge leaves={staffLeave?.leaves} userId={e.id} today={staffLeave?.today} /></span>
                 </span>
               </button>
             ))}

@@ -14,7 +14,7 @@ import { statusHistory, timingForTasks, withTiming } from '../lib/taskTiming';
 import { notifyUsers } from '../services/activityService';
 import { taskNotificationLink } from '../lib/notificationLinks';
 import { approveTask, startTask, stepCrew } from '../services/production';
-import { PRODUCTION_ROLE_LABELS, isProductionStep } from '../../lib/production';
+import { PRODUCTION_ROLE_LABELS, isProductionStep, rolesForStep } from '../../lib/production';
 import { STEP_LABELS } from '../../lib/projectWorkflow';
 import {
   sendEmail,
@@ -62,6 +62,17 @@ async function completeProductionTask(req: AuthRequest, task: { id: string; stat
   if (status !== 'COMPLETED' || task.status === 'COMPLETED' || !isProductionStep(task.workflowStep)) return false;
   await approveTask({ id: req.user!.id, role: req.user!.role }, task.id, { fromBoard: true });
   return true;
+}
+
+/** The employee a production step task is given to must hold a role that works that step */
+async function requireStepAssignee(step: string, userId: string): Promise<void> {
+  const allowed = rolesForStep(step);
+  if (!allowed.length) return; // post, ads, design…: not a production step, anyone may take it
+  const [person] = await db.select({ role: users.role, isActive: users.isActive }).from(users).where(eq(users.id, userId)).limit(1);
+  if (!person || !person.isActive) throw new HttpError(400, 'Choose an active team member');
+  if (!allowed.includes(person.role as never)) {
+    throw new HttpError(400, `${STEP_LABELS[step] ?? step} needs a ${allowed.map((r) => PRODUCTION_ROLE_LABELS[r]).join(' or ')}`);
+  }
 }
 
 const BOARD_STATUSES = ['BACKLOG', 'TO_DO', 'IN_PROGRESS', 'REVIEW', 'REVISION', 'COMPLETED'] as const;
@@ -307,6 +318,10 @@ router.patch('/:id', requireTaskAccess('update'), async (req, res) => {
     }
 
     const updates: Partial<typeof tasks.$inferInsert> = pickColumns(tasks, req.body, EDITABLE_FIELDS);
+    // A production step goes only to an employee of a role that works it (no developer on a shoot)
+    if (updates.assignedTo && updates.assignedTo !== prev.assignedTo && prev.workflowStep) {
+      await requireStepAssignee(prev.workflowStep, optionalId(updates.assignedTo, 'assignedTo')!);
+    }
     // Clearing the project turns it into a manual task (production steps always keep theirs)
     if (updates.projectId === ('' as unknown) || updates.projectId === null) {
       if (prev.workflowStep) delete updates.projectId;

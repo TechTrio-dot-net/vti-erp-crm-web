@@ -5,6 +5,7 @@ import { activities, clients, leads, projects, projectTeamMembers, quotationItem
 import { authMiddleware, requirePermission, AuthRequest } from '../lib/auth';
 import { HttpError, isUuid, pickColumns, sendError, uuidParam } from '../lib/http';
 import { inBdmProjects, inMemberProjects, isProjectMember, pick } from '../lib/scopes';
+import { ensureDeliverables, trimDeliverables } from '../services/projectBoard';
 import { canManageTasks, requireAccessOrMenu, type ScopedRequest } from '../lib/menuAccess';
 
 /** Inside a project only admins, coordination and the client see every task; others see their own */
@@ -386,9 +387,12 @@ router.put('/:id/items', requirePermission('projects', 'update'), async (req: Au
       }
       // Removed items take their deadlines with them
       const itemDeadlines = Object.fromEntries(Object.entries(project.itemDeadlines).filter(([n]) => Number(n) <= itemCount));
+      // Deliverables above the new count go too (only ones still in To-Do on the task board)
+      if (itemCount < project.itemCount) await trimDeliverables(tx, id, itemCount);
       await tx.update(projects).set({ itemCount, itemLabel, itemDeadlines, updatedAt: new Date() }).where(eq(projects.id, id));
       await createStepTasks(tx, { id, createdBy: req.user!.id, endDate: project.endDate, itemDeadlines, itemCount, itemLabel }, project.workflow);
       await retitleStepTasks(tx, id, itemCount, itemLabel);
+      await ensureDeliverables(tx, [id]);
     });
     await syncProjectFromTasks(id, req.user!.id);
     res.json(toApi((await findProject(id))!));
@@ -437,6 +441,8 @@ router.post('/', requirePermission('projects', 'create'), async (req, res) => {
       if (teamMembers.length) {
         await tx.insert(projectTeamMembers).values(teamMembers.map((userId) => ({ projectId: project.id, userId })));
       }
+      // One deliverable per item, each in To-Do on the task board
+      await ensureDeliverables(tx, [project.id]);
       return project.id;
     });
     await syncProjectFromTasks(id, (req as AuthRequest).user!.id);

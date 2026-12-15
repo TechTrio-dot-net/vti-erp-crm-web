@@ -1,15 +1,17 @@
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import { db } from '../db/index';
-import { projects, tasks, type ProjectStatus, type ProjectWorkflowStep, type TaskStatus, type WorkflowStatus } from '../db/schema';
+import { projects, tasks, users, type ProjectWorkflowStep, type TaskStatus, type WorkflowStatus } from '../db/schema';
 import { orderSteps, stepTaskTitle } from '../../lib/projectWorkflow';
+import { COORDINATOR_ROLES } from '../../lib/production';
+import { notifyUsers } from '../services/activityService';
 import { caseWhen, chunk } from './batch';
 import { emitKanbanUpdated } from './realtime';
 
 /**
  * Project follow-up steps and tasks mirror each other. A project has N items (videos, voice overs…) and every
  * item has one task per step ("Video 3 · Shoot"). Moving tasks moves the step (a step is done when every item's
- * task for it is done), finishing an item's step puts that item's next step in To Do, and a project whose tasks
- * are all completed moves to Completed (and back to Active when one is reopened).
+ * task for it is done) and finishing an item's step puts that item's next step in To Do. A project whose tasks are
+ * all completed is announced as ready; it is completed only when coordination or an admin confirms it.
  */
 
 export const TASK_FOR_STEP: Record<WorkflowStatus, TaskStatus> = { PENDING: 'BACKLOG', IN_PROGRESS: 'IN_PROGRESS', DONE: 'COMPLETED' };
@@ -167,17 +169,32 @@ export async function syncProjectFromTasks(projectId: string | null | undefined,
     return { ...step, status, done, total, ...(moved && { updatedAt: now, updatedBy: actorId ?? step.updatedBy }) };
   });
 
-  let projectStatus: ProjectStatus = project.projectStatus;
-  if (projectTasks.length) {
-    const allDone = projectTasks.every((t) => t.status === 'COMPLETED');
-    if (allDone && projectStatus !== 'COMPLETED') projectStatus = 'COMPLETED';
-    else if (!allDone && projectStatus === 'COMPLETED') projectStatus = 'ACTIVE';
-  }
+  // The project's status is never changed here: only coordination or an admin completes (or reopens) a project, on
+  // the task board (services/projectBoard.ts completeProject). Finishing every task only tells them it is ready.
+  const allDone = projectTasks.length > 0 && projectTasks.every((t) => t.status === 'COMPLETED');
+  if (allDone && project.projectStatus !== 'COMPLETED') await announceReadyToComplete(projectId);
 
-  if (workflowChanged || projectStatus !== project.projectStatus) {
-    await db.update(projects).set({ workflow, projectStatus, updatedAt: new Date() }).where(eq(projects.id, projectId));
+  if (workflowChanged) {
+    await db.update(projects).set({ workflow, updatedAt: new Date() }).where(eq(projects.id, projectId));
   }
-  if (workflowChanged || promoted || projectStatus !== project.projectStatus) emitKanbanUpdated({ projectId });
+  if (workflowChanged || promoted) emitKanbanUpdated({ projectId });
+}
+
+/** Tells coordination once that every task of a project is done and it can be completed */
+async function announceReadyToComplete(projectId: string): Promise<void> {
+  const [project] = await db.select({ name: projects.projectName, createdBy: projects.createdBy }).from(projects).where(eq(projects.id, projectId)).limit(1);
+  if (!project) return;
+  const coordinators = await db
+    .select({ id: users.id })
+    .from(users)
+    .where(and(inArray(users.role, COORDINATOR_ROLES as never[]), eq(users.isActive, true)));
+  await notifyUsers([...coordinators.map((c) => c.id), ...(project.createdBy ? [project.createdBy] : [])], {
+    title: 'Project ready to complete',
+    body: `${project.name}: every task is done. Confirm completion on the task board.`,
+    type: 'project-ready',
+    link: `/tasks?project=${projectId}`,
+    dedupeKey: `project-ready:${projectId}`,
+  }).catch(() => {});
 }
 
 /** Project of a task, for syncing after the task changes */

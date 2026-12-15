@@ -16,6 +16,7 @@ import { CrmTopBar } from "@/components/crm/CrmTopBar";
 import { LeadDrawer } from "@/components/crm/LeadDrawer";
 import { AddInquiryDialog } from "@/components/crm/AddInquiryDialog";
 import { ReorderReminderDialog } from "@/components/crm/ReorderReminderDialog";
+import { LeavePopups } from "@/components/leave/LeavePopups";
 import { Button } from "@/components/ui/button";
 import { Bell, ChevronDown, FileSignature, KeyRound, LogOut, Menu, Table2, X } from "lucide-react";
 
@@ -46,7 +47,7 @@ function playNotificationBeep() {
 }
 
 const isActive = (pathname: string, href: string) =>
-  pathname === href || (href !== "/crm" && href !== "/production" && pathname.startsWith(href + "/")) ||
+  pathname === href || (href !== "/crm" && href !== "/production" && href !== "/leave" && pathname.startsWith(href + "/")) ||
   (href === "/production" && pathname.startsWith("/production/tasks/"));
 
 function Sidebar({ role, can, menuSettings, pathname, unreadCount, onSignOut, onClose }: {
@@ -161,6 +162,8 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
     playNotificationBeep();
     queryClient.invalidateQueries({ queryKey: ["notifications"] });
     if (notif?.type === "lead-assigned") queryClient.invalidateQueries({ queryKey: ["crm"] });
+    // Leave applications and decisions: refresh pop-ups, My Leaves and Leave Management at once
+    if (notif?.type?.startsWith("leave-")) queryClient.invalidateQueries({ queryKey: ["leave"] });
     if (!document.hasFocus()) {
       unreadRef.current += 1;
       document.title = notif?.title
@@ -286,6 +289,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
       <LeadDrawer />
       <AddInquiryDialog />
       <ReorderReminderDialog />
+      <LeavePopups />
     </div>
   );
 }

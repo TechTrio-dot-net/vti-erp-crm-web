@@ -11,6 +11,7 @@ import { useCrmUi } from "@/store/crm";
 import { Button } from "@/components/ui/button";
 import { StatusOverview } from "@/components/crm/StatusOverview";
 import { BdmSelect, DateRangeFilter, ErrorState, LoadingBlock, PageHeader, StatCard, lastDays, useBdms } from "@/components/crm/ui";
+import { LeaveDashboardWidget } from "@/components/leave/LeaveDashboardWidget";
 
 type Dashboard = {
   today: { assignedToday: number; pending: number; dueToday: number; overdue: number; open: number; wonToday: number };
@@ -44,6 +45,8 @@ export default function CrmDashboardPage() {
         <BdmSelect value={bdm} onChange={setBdm} />
         <Button onClick={openInquiry}><UserPlus className="size-4" />Add Inquiry</Button>
       </PageHeader>
+
+      <LeaveDashboardWidget />
 
       <StatusOverview bdm={bdm} />
 

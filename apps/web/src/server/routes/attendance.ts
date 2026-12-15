@@ -6,11 +6,13 @@ import { authMiddleware, type AuthRequest } from '../lib/auth';
 import { HttpError, isUuid, sendError } from '../lib/http';
 import { addDays, isDateString, todayLocal } from '../lib/crm';
 import { COORDINATOR_ROLES, PRODUCTION_ROLE_LABELS } from '../../lib/production';
+import { unpaidLeave } from '../services/leave';
 
 /**
  * Daily attendance: employees check in and out themselves; admins and HR see everyone and mark leave or absence.
  * Attendance is kept apart from task time tracking: starting a task never marks anyone present, and checking out
- * never stops a task. Sales staff on leave in the BDM leave register (bdm_leaves) show as on leave.
+ * never stops a task. Sales staff on leave in the BDM leave register (bdm_leaves) show as on leave, and an approved
+ * leave application (routes/leave.ts) marks its days On Leave or Half Day with the leave type, paid or unpaid.
  */
 const router = Router();
 router.use(authMiddleware);
@@ -63,7 +65,11 @@ router.post(
     const [row] = await db
       .insert(attendance)
       .values({ userId: req.user!.id, date: today, checkInAt: new Date(), status: 'PRESENT' })
-      .onConflictDoUpdate({ target: [attendance.userId, attendance.date], set: { checkInAt: new Date(), status: 'PRESENT', updatedAt: new Date() } })
+      // A half-day leave keeps the day as Half Day when the employee checks in for the other half
+      .onConflictDoUpdate({
+        target: [attendance.userId, attendance.date],
+        set: { checkInAt: new Date(), status: sql`CASE WHEN ${attendance.leaveApplicationId} IS NOT NULL THEN ${attendance.status} ELSE 'PRESENT' END`, updatedAt: new Date() },
+      })
       .returning();
     res.status(201).json(row);
   })
@@ -105,10 +111,13 @@ router.get(
     const { rows } = await db.execute<Record<string, unknown>>(sql`
       SELECT u.id AS "userId", u.name, u.username, u.role, d.day::date::text AS date,
         a.id AS "attendanceId", a.status, a.check_in_at AS "checkInAt", a.check_out_at AS "checkOutAt", a.note,
+        lt.name AS "leaveType", la.is_paid AS "leavePaid", la.half_day_session AS "halfDaySession",
         EXISTS (SELECT 1 FROM bdm_leaves l WHERE l.user_id = u.id AND d.day BETWEEN l.from_date AND l.to_date) AS "onLeaveRegister"
       FROM users u
       CROSS JOIN generate_series(${from}::date, ${to}::date, interval '1 day') AS d(day)
       LEFT JOIN attendance a ON a.user_id = u.id AND a.date = d.day::date
+      LEFT JOIN leave_applications la ON la.id = a.leave_application_id
+      LEFT JOIN leave_types lt ON lt.id = la.leave_type_id
       WHERE u.is_active AND u.role <> 'CLIENT'
         ${role ? sql`AND u.role = ${role}` : sql``}
         ${userId ? sql`AND u.id = ${userId}` : sql``}
@@ -116,6 +125,10 @@ router.get(
       ORDER BY d.day DESC, u.name
       LIMIT 5000`);
 
+    // Days away without approved leave are unpaid (services/leave.ts unpaidLeave)
+    const unpaid = new Map(
+      (await unpaidLeave({ from, to, userIds: [...new Set(rows.map((r) => r.userId as string))] })).map((d) => [`${d.userId}:${d.date}`, d])
+    );
     const out = rows.map((r) => {
       const checkInAt = r.checkInAt ? new Date(r.checkInAt as string) : null;
       const checkOutAt = r.checkOutAt ? new Date(r.checkOutAt as string) : null;
@@ -125,6 +138,8 @@ router.get(
         ...r,
         roleLabel: PRODUCTION_ROLE_LABELS[r.role as string] ?? (r.role as string).replace(/_/g, ' '),
         status,
+        unpaidDays: unpaid.get(`${r.userId as string}:${r.date as string}`)?.days ?? 0,
+        unpaidReason: unpaid.get(`${r.userId as string}:${r.date as string}`)?.reason ?? null,
         workingMinutes: checkInAt ? minutesBetween(checkInAt, checkOutAt ?? ((r.date as string) === today ? null : checkInAt)) : 0,
       };
     });
@@ -133,6 +148,7 @@ router.get(
       absent: out.filter((r) => r.status === 'ABSENT').length,
       leave: out.filter((r) => r.status === 'LEAVE').length,
       notCheckedIn: out.filter((r) => r.status === 'NOT_CHECKED_IN').length,
+      unpaidDays: Math.round(out.reduce((n, r) => n + r.unpaidDays, 0) * 10) / 10,
     };
     res.json({ from, to, rows: out, summary, canManage: MANAGE_ROLES.includes(req.user!.role) });
   })
@@ -164,6 +180,9 @@ router.put(
     const set = {
       status,
       markedBy: req.user!.id,
+      // Marked by hand: HR owns the day now, so cancelling the leave later won't change it back
+      leaveApplicationId: null,
+      preLeaveStatus: null,
       updatedAt: new Date(),
       ...(checkInAt !== undefined && { checkInAt }),
       ...(checkOutAt !== undefined && { checkOutAt }),

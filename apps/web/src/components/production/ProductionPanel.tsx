@@ -14,6 +14,8 @@ import { Label } from "@/components/ui/label";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { ConfirmDialog } from "@/components/erp/ui/ConfirmDialog";
 import { formatDuration } from "@/components/tasks/TaskTimeTracking";
+import { useStaffLeave } from "@/lib/leave";
+import { LeaveClashWarning, OnLeaveBadge } from "@/components/leave/StaffLeaveHints";
 import { stepIcon } from "@/components/projects/Workflow";
 import {
   ActivityTimeline, DeadlineText, LiveTimer, PriorityBadge, RawDataList, StatusBadge, attendanceBadge, uploadProductionFile,
@@ -310,6 +312,7 @@ function ItemDeadlines({ projectId, pipeline, manage }: { projectId: string; pip
 function AssignDialog({ projectId, pipeline, stage, role, onClose }: { projectId: string; pipeline: Pipeline; stage: Stage; role: string; onClose: () => void }) {
   const queryClient = useQueryClient();
   const staff = useQuery({ queryKey: ["production", "employees", role], queryFn: () => api<Employee[]>(`/production/employees?roles=${role}`) });
+  const { data: staffLeave } = useStaffLeave();
   const [assignedTo, setAssignedTo] = useState("");
   const [priority, setPriority] = useState("MEDIUM");
   const [deadline, setDeadline] = useState("");
@@ -354,7 +357,7 @@ function AssignDialog({ projectId, pipeline, stage, role, onClose }: { projectId
                     {staff.data!.map((e) => (
                       <tr key={e.id} onClick={() => setAssignedTo(e.id)} className={`cursor-pointer ${assignedTo === e.id ? "bg-primary/10" : ""}`}>
                         <td><input type="radio" name="assignee" checked={assignedTo === e.id} onChange={() => setAssignedTo(e.id)} aria-label={e.name} /></td>
-                        <td className="font-medium">{e.name}</td>
+                        <td className="font-medium"><span className="flex flex-wrap items-center gap-1.5">{e.name}<OnLeaveBadge leaves={staffLeave?.leaves} userId={e.id} today={staffLeave?.today} /></span></td>
                         <td>{attendanceBadge(e.attendanceStatus, e.checkInAt, e.checkOutAt)}</td>
                         <td className="text-right tabular-nums">{e.workload}</td>
                         <td className="text-right tabular-nums">{e.ongoing}</td>
@@ -390,6 +393,13 @@ function AssignDialog({ projectId, pipeline, stage, role, onClose }: { projectId
               {items > 1 && <p className="text-xs text-muted-foreground">Leave empty to keep each {pipeline.project.itemLabel.toLowerCase()}&apos;s own deadline.</p>}
             </div>
           </div>
+          <LeaveClashWarning
+            leaves={staffLeave?.leaves}
+            userId={assignedTo || null}
+            today={staffLeave?.today}
+            deadlineDay={deadline ? deadline.slice(0, 10) : null}
+            name={staff.data?.find((e) => e.id === assignedTo)?.name}
+          />
           <div className="space-y-1.5">
             <Label htmlFor="a-instr">Instructions</Label>
             <textarea id="a-instr" className={textareaCls} rows={3} value={instructions} onChange={(e) => setInstructions(e.target.value)} placeholder="What to do, tone, length, references to follow…" />

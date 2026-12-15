@@ -3,7 +3,8 @@ import { and, asc, eq, like, sql } from 'drizzle-orm';
 import { db } from '../db/index';
 import { EMPLOYEE_STATUSES, departments, designations, divisions, employees, salaries, users, type EmployeeStatus, type Role } from '../db/schema';
 import { authMiddleware, invalidateAuthUser, type AuthRequest } from '../lib/auth';
-import { HR_ROLES, requireHr } from '../lib/crm';
+import { HR_ROLES, requireHr, todayLocal } from '../lib/crm';
+import { unpaidLeave, unpaidTotals } from '../services/leave';
 import { isSuperRole } from '../lib/erpPermissions';
 import { HttpError, pickColumns, sendError, uuidParam } from '../lib/http';
 import { hashPassword } from '../utils/password';
@@ -19,7 +20,7 @@ const canViewEmployees = roleOrPermission(HR_ROLES, 'employees.view');
 const canManageEmployees = roleOrPermission(HR_ROLES, 'employees.manage');
 
 const EMPLOYEE_FIELDS = [
-  'userId', 'employeeCode', 'name', 'email', 'phone', 'divisionId', 'departmentId', 'designationId',
+  'userId', 'employeeCode', 'name', 'email', 'phone', 'divisionId', 'departmentId', 'designationId', 'reportingManagerId',
   'joiningDate', 'monthlySalary', 'bankAccount', 'ifsc', 'pan', 'address', 'status',
 ] as const;
 
@@ -31,6 +32,9 @@ function daysInMonth(month: string) {
   const [y, m] = month.split('-').map(Number);
   return new Date(Date.UTC(y, m, 0)).getUTCDate();
 }
+
+/** Last day of a YYYY-MM month */
+const monthEnd = (month: string) => `${month}-${String(daysInMonth(month)).padStart(2, '0')}`;
 
 function netPay(s: { baseSalary: number; workingDays: number; paidDays: number; bonus: number; deductions: number }) {
   const prorated = s.workingDays > 0 ? (s.baseSalary * s.paidDays) / s.workingDays : 0;
@@ -188,6 +192,7 @@ router.post('/employees', canManageEmployees, async (req: AuthRequest, res) => {
   try {
     const values = pickColumns(employees, req.body, EMPLOYEE_FIELDS);
     if (!values.name?.trim()) throw new HttpError(400, 'Employee name is required');
+    if (values.reportingManagerId && values.reportingManagerId === values.userId) throw new HttpError(400, 'An employee cannot report to themselves');
     const login = readLogin(req.body ?? {});
     // A blank employee code is generated (VTI-0004, …), so every employee can sign in by ID
     const [employee] = await db
@@ -217,6 +222,8 @@ router.patch('/employees/:id', canManageEmployees, async (req: AuthRequest, res)
 
     const values = pickColumns(employees, req.body, EMPLOYEE_FIELDS);
     const login = readLogin(req.body ?? {});
+    const linkedUser = values.userId !== undefined ? values.userId : current.userId;
+    if (values.reportingManagerId && values.reportingManagerId === linkedUser) throw new HttpError(400, 'An employee cannot report to themselves');
     // Nobody may strip their own role, status or login access
     if (current.userId === req.user!.id) {
       const [me] = await db.select({ role: users.role }).from(users).where(eq(users.id, req.user!.id));
@@ -281,6 +288,7 @@ router.get('/salaries', requireHr, async (req, res) => {
         employeeCode: employees.employeeCode,
         designation: designations.name,
         departmentName: departments.name,
+        userId: employees.userId,
       })
       .from(salaries)
       .innerJoin(employees, eq(employees.id, salaries.employeeId))
@@ -288,7 +296,12 @@ router.get('/salaries', requireHr, async (req, res) => {
       .leftJoin(designations, eq(designations.id, employees.designationId))
       .where(eq(salaries.month, month))
       .orderBy(asc(employees.name));
-    const list = rows.map((r) => ({ ...r.salary, employeeName: r.employeeName, employeeCode: r.employeeCode, designation: r.designation, departmentName: r.departmentName }));
+    // Unpaid leave in the month (absences without approved leave), so HR can set paid days from it
+    const unpaid = unpaidTotals(await unpaidLeave({ from: `${month}-01`, to: monthEnd(month), userIds: rows.map((r) => r.userId).filter((id): id is string => !!id) }));
+    const list = rows.map((r) => ({
+      ...r.salary, employeeName: r.employeeName, employeeCode: r.employeeCode, designation: r.designation, departmentName: r.departmentName,
+      unpaidLeave: r.userId ? unpaid.get(r.userId) ?? 0 : null,
+    }));
     res.json({
       month,
       rows: list,
@@ -310,13 +323,23 @@ router.post('/salaries/generate', requireHr, async (req, res) => {
     if (!MONTH_RE.test(month)) throw new HttpError(400, 'Month must look like 2026-09');
     const workingDays = daysInMonth(month);
     const active = await db
-      .select({ id: employees.id, monthlySalary: employees.monthlySalary })
+      .select({ id: employees.id, monthlySalary: employees.monthlySalary, userId: employees.userId })
       .from(employees)
       .where(and(eq(employees.status, 'active'), sql`NOT EXISTS (SELECT 1 FROM salaries s WHERE s.employee_id = "employees"."id" AND s.month = ${month})`));
+    const finished = monthEnd(month) < todayLocal();
+    const unpaid = finished && active.length
+      ? unpaidTotals(await unpaidLeave({ from: `${month}-01`, to: monthEnd(month), userIds: active.map((e) => e.userId).filter((id): id is string => !!id) }))
+      : new Map<string, number>();
     if (active.length) {
       await db
         .insert(salaries)
-        .values(active.map((e) => ({ employeeId: e.id, month, baseSalary: e.monthlySalary, workingDays, paidDays: workingDays, netPay: round2(e.monthlySalary) })))
+        .values(
+          active.map((e) => {
+            // A finished month starts with its unpaid leave taken off; the current month is left whole until it ends
+            const paidDays = Math.max(0, workingDays - (finished && e.userId ? unpaid.get(e.userId) ?? 0 : 0));
+            return { employeeId: e.id, month, baseSalary: e.monthlySalary, workingDays, paidDays, netPay: netPay({ baseSalary: e.monthlySalary, workingDays, paidDays, bonus: 0, deductions: 0 }) };
+          })
+        )
         .onConflictDoNothing();
     }
     res.json({ created: active.length });

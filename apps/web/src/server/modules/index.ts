@@ -41,6 +41,7 @@ import callRoutes from '../routes/calls';
 import coordinationRoutes from '../routes/coordination';
 import productionRoutes from '../routes/production';
 import attendanceRoutes from '../routes/attendance';
+import leaveRoutes from '../routes/leave';
 import realtimeRoutes from '../routes/realtime';
 import cronRoutes from '../routes/cron';
 import assistantRoutes from '../routes/assistant';
@@ -71,6 +72,8 @@ export function setupModules(app: Express) {
   // Production workflow (script → shoot → edit, voice over, dubbing) and staff attendance
   app.use('/api/production', productionRoutes);
   app.use('/api/attendance', attendanceRoutes);
+  // Leave applications, approvals, balances and HR leave settings
+  app.use('/api/leave', leaveRoutes);
   app.use('/api/integrations', integrationRoutes);
 
   // Masters, HR and configuration

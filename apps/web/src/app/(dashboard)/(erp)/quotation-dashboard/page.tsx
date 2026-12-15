@@ -12,6 +12,7 @@ import { StatusBadge } from "@/components/erp/quotation/StatusBadge";
 import { Alert, Card, CardHeader, PageHeader } from "@/components/erp/ui/Card";
 import { buttonClass } from "@/components/erp/ui/Button";
 import { Icon } from "@/components/erp/ui/Icon";
+import { LeaveDashboardWidget } from "@/components/leave/LeaveDashboardWidget";
 
 export default function DashboardPage() {
   return (
@@ -66,6 +67,10 @@ function Dashboard() {
           <Alert>{error.message}</Alert>
         </div>
       )}
+
+      <div className="mb-6">
+        <LeaveDashboardWidget />
+      </div>
 
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
         <DashboardCard label="Total employees" value={m?.total_employees} icon="users" href={links.employees} />

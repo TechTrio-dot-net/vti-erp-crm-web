@@ -8,7 +8,7 @@ import { background } from './background';
  * GET /api/realtime every few seconds. Notifications are read straight from their table; everything else
  * is a change counter per topic that the page compares with the value it saw last.
  */
-export type SignalKey = 'kanban' | 'crm';
+export type SignalKey = 'kanban' | 'crm' | 'leave';
 
 export async function bumpSignal(key: SignalKey): Promise<void> {
   await db

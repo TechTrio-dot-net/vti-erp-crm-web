@@ -13,6 +13,8 @@ import { DataTable, ErrorState, LoadingBlock, PageHeader, StatCard } from "@/com
 type Salary = {
   id: string; employeeId: string; month: string; baseSalary: number; workingDays: number; paidDays: number; bonus: number; deductions: number;
   netPay: number; status: "draft" | "paid"; paidAt: string | null; note: string | null; employeeName: string; employeeCode: string | null; designation: string | null; departmentName: string | null;
+  /** Days that month away without approved leave (null: the employee has no login, so no attendance) */
+  unpaidLeave: number | null;
 };
 
 /** Edits commit on blur so typing stays smooth */
@@ -80,6 +82,20 @@ export default function MonthlySalaryPage() {
               { key: "baseSalary", label: "Base", align: "right", render: (r) => <NumberCell key={`${r.id}-b-${r.baseSalary}`} value={r.baseSalary} onSave={(v) => update.mutate({ id: r.id, body: { baseSalary: v } })} /> },
               { key: "workingDays", label: "Working days", align: "right", render: (r) => <NumberCell key={`${r.id}-w-${r.workingDays}`} value={r.workingDays} onSave={(v) => update.mutate({ id: r.id, body: { workingDays: v } })} /> },
               { key: "paidDays", label: "Paid days", align: "right", render: (r) => <NumberCell key={`${r.id}-p-${r.paidDays}`} value={r.paidDays} max={r.workingDays} onSave={(v) => update.mutate({ id: r.id, body: { paidDays: v } })} /> },
+              { key: "unpaidLeave", label: "Unpaid leave", align: "right", csv: (r) => r.unpaidLeave ?? "", render: (r) => {
+                if (r.unpaidLeave == null) return <span className="text-muted-foreground">—</span>;
+                const suggested = Math.max(0, r.workingDays - r.unpaidLeave);
+                return (
+                  <span className="inline-flex flex-col items-end gap-0.5">
+                    <span className={`tabular-nums ${r.unpaidLeave > 0 ? "font-semibold text-red-600 dark:text-red-400" : ""}`}>{r.unpaidLeave}</span>
+                    {r.status === "draft" && r.unpaidLeave > 0 && r.paidDays !== suggested && (
+                      <button type="button" className="text-[11px] underline underline-offset-2 text-muted-foreground hover:text-foreground" onClick={() => update.mutate({ id: r.id, body: { paidDays: suggested } })} title="Set paid days to working days minus unpaid leave">
+                        Set paid days to {suggested}
+                      </button>
+                    )}
+                  </span>
+                );
+              } },
               { key: "bonus", label: "Bonus", align: "right", render: (r) => <NumberCell key={`${r.id}-bo-${r.bonus}`} value={r.bonus} onSave={(v) => update.mutate({ id: r.id, body: { bonus: v } })} /> },
               { key: "deductions", label: "Deductions", align: "right", render: (r) => <NumberCell key={`${r.id}-d-${r.deductions}`} value={r.deductions} onSave={(v) => update.mutate({ id: r.id, body: { deductions: v } })} /> },
               { key: "netPay", label: "Net pay", align: "right", render: (r) => <span className="font-bold">{inr(r.netPay)}</span> },

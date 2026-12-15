@@ -1,9 +1,10 @@
 /**
  * The main Project Task Board and the employee task boards, shared by the API and the website.
  *
- * The project board works at project level: one card per project, whatever its number of videos or tasks. A card
- * moves only when an authorized user drags it (any column to any column); production progress is shown on the
- * card but never moves it. Employee task boards hold each person's own sticky-note tasks and are kept apart.
+ * The project board works at deliverable level: every item of a project (video 3 of a 20-video order) is its own
+ * card with a permanent number. Items nobody has moved out of To-Do are grouped into one project card ("16 videos
+ * remaining"); manual tasks (no production step) are cards of their own. A card moves only when an authorized user
+ * moves it; finishing tasks updates progress but never moves a card. Employee task boards are kept apart.
  */
 
 export const PROJECT_BOARD_STAGES = [
@@ -22,6 +23,29 @@ export const PROJECT_BOARD_STAGE_LABELS: Record<string, string> = Object.fromEnt
 
 export const isProjectBoardStage = (value: unknown): value is ProjectBoardStageKey =>
   typeof value === "string" && PROJECT_BOARD_STAGES.some((s) => s.key === value);
+
+/** Production steps whose work happens in each production column; a project without them skips that column */
+export const STAGE_STEPS: Record<string, string[]> = {
+  SCRIPT: ["script", "translation"],
+  SHOOT: ["shoot", "recording", "dubbing"],
+  EDIT: ["video_edit", "audio_edit", "mixing"],
+};
+
+/** Columns every card can use: website, design, marketing and manual work skip Script, Shoot and Edit */
+export const GENERAL_STAGES: ProjectBoardStageKey[] = ["TO_DO", "CLIENT_APPROVAL", "CHANGES", "COMPLETED"];
+
+/** The columns a deliverable of a project with these workflow steps may be in, in board order */
+export function stagesForSteps(stepKeys: string[]): ProjectBoardStageKey[] {
+  return PROJECT_BOARD_STAGES.map((s) => s.key).filter(
+    (key) => GENERAL_STAGES.includes(key) || (STAGE_STEPS[key] ?? []).some((step) => stepKeys.includes(step))
+  );
+}
+
+/** "Video 03 / 20" in a bulk order, "Video 01" on its own */
+export function deliverableLabel(itemLabel: string, itemNo: number, itemCount: number): string {
+  const n = String(itemNo).padStart(2, "0");
+  return itemCount > 1 ? `${itemLabel} ${n} / ${String(itemCount).padStart(2, "0")}` : `${itemLabel} ${n}`;
+}
 
 /** Who moves project cards and gives tasks to other people (the server's TASK_MANAGER_ROLES) */
 export const TASK_MANAGER_ROLES = ["SUPER_ADMIN", "MANAGEMENT", "ADMIN", "VTI_ADMIN", "PROJECT_MANAGER", "VTI_COORDINATION", "COORDINATION"];

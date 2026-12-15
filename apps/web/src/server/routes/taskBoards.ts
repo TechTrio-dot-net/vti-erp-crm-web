@@ -6,7 +6,7 @@ import * as board from '../services/projectBoard';
 import * as employeeTasks from '../services/employeeTasks';
 
 /**
- * /api/project-board: the main Project Task Board (one card per project, moved only by hand).
+ * /api/project-board: the main Project Task Board (a card per deliverable and per manual task, moved only by hand).
  * /api/employee-tasks: every employee's own task board (sticky-note tasks, overdue reasons, extensions).
  * Permissions are checked in the services; every route needs a signed-in staff member.
  */
@@ -45,6 +45,32 @@ projectBoardRouter.get('/', async (req: AuthRequest, res) => {
   }
 });
 
+projectBoardRouter.get('/deliverables/:id', async (req: AuthRequest, res) => {
+  try {
+    res.json(await board.getDeliverableDetails(actor(req), req.params.id as string));
+  } catch (err) {
+    fail(res, err, 'Failed to load the deliverable');
+  }
+});
+
+/** Moves one deliverable card (only that item changes) */
+projectBoardRouter.patch('/deliverables/:id/stage', async (req: AuthRequest, res) => {
+  try {
+    res.json(await board.moveDeliverable(actor(req), req.params.id as string, req.body ?? {}));
+  } catch (err) {
+    fail(res, err, 'Failed to move the deliverable');
+  }
+});
+
+/** Moves a manual task card (its status stays as it is) */
+projectBoardRouter.patch('/tasks/:id/stage', async (req: AuthRequest, res) => {
+  try {
+    res.json(await board.moveTask(actor(req), req.params.id as string, req.body ?? {}));
+  } catch (err) {
+    fail(res, err, 'Failed to move the task');
+  }
+});
+
 projectBoardRouter.get('/:id', async (req: AuthRequest, res) => {
   try {
     res.json(await board.getProjectDetails(actor(req), req.params.id as string));
@@ -53,11 +79,29 @@ projectBoardRouter.get('/:id', async (req: AuthRequest, res) => {
   }
 });
 
-projectBoardRouter.patch('/:id/stage', async (req: AuthRequest, res) => {
+/** Dragging the grouped To-Do card: starts the chosen items (or the next `count`) in a production column */
+projectBoardRouter.post('/:id/start', async (req: AuthRequest, res) => {
   try {
-    res.json(await board.moveProject(actor(req), req.params.id as string, req.body ?? {}));
+    res.json(await board.startDeliverables(actor(req), req.params.id as string, req.body ?? {}));
   } catch (err) {
-    fail(res, err, 'Failed to move the project');
+    fail(res, err, 'Failed to move the items');
+  }
+});
+
+/** The only way a project becomes Completed: an authorized user confirms it */
+projectBoardRouter.post('/:id/complete', async (req: AuthRequest, res) => {
+  try {
+    res.json(await board.completeProject(actor(req), req.params.id as string, req.body ?? {}));
+  } catch (err) {
+    fail(res, err, 'Failed to complete the project');
+  }
+});
+
+projectBoardRouter.post('/:id/reopen', async (req: AuthRequest, res) => {
+  try {
+    res.json(await board.reopenProject(actor(req), req.params.id as string));
+  } catch (err) {
+    fail(res, err, 'Failed to reopen the project');
   }
 });
 

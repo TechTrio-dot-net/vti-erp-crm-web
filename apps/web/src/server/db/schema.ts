@@ -172,6 +172,8 @@ export const departments = pgTable(
     code: text().unique(),
     divisionId: uuid().references(() => divisions.id, { onDelete: 'set null' }),
     description: text(),
+    /** Head of the department: may approve the leave of its employees when their role holds leave.approve_team */
+    managerId: uuid().references((): AnyPgColumn => users.id, { onDelete: 'set null' }),
     active: boolean().notNull().default(true),
     ...timestamps,
   },
@@ -273,12 +275,45 @@ export const projects = pgTable(
   (t) => [index().on(t.clientId), index().on(t.projectStatus), index().on(t.createdBy), index().on(t.updatedAt), index().on(t.boardStage)]
 );
 
-/** Every manual move of a project card on the Project Task Board, with the production progress at that moment */
+/**
+ * One deliverable of a project (video 3 of a 20-video order): its permanent identity on the Project Task Board. The
+ * production tasks of the item are the tasks with the same (projectId, itemNo). `boardStage` is changed only by an
+ * authorized user moving the card; finishing tasks never moves it.
+ */
+export const projectDeliverables = pgTable(
+  'project_deliverables',
+  {
+    id: id(),
+    projectId: uuid().notNull().references(() => projects.id, { onDelete: 'cascade' }),
+    /** 1-based number within the project; never reused for another deliverable of it */
+    itemNo: integer().notNull(),
+    boardStage: text().$type<ProjectBoardStage>().notNull().default('TO_DO'),
+    boardStageUpdatedAt: ts(),
+    boardStageUpdatedBy: uuid().references((): AnyPgColumn => users.id, { onDelete: 'set null' }),
+    /** First time it left To-Do */
+    startedAt: ts(),
+    /** When it entered Completed; cleared when moved out again */
+    completedAt: ts(),
+    /** Placed from incomplete legacy records: a coordinator should confirm its stage */
+    needsReview: boolean().notNull().default(false),
+    reviewNote: text(),
+    ...timestamps,
+  },
+  (t) => [uniqueIndex().on(t.projectId, t.itemNo), index().on(t.boardStage)]
+);
+
+/**
+ * Every manual move on the Project Task Board, with the production progress at that moment. A row is about a
+ * project (older moves), one of its deliverables, or a manual task without a project.
+ */
 export const projectStageTransitions = pgTable(
   'project_stage_transitions',
   {
     id: id(),
-    projectId: uuid().notNull().references(() => projects.id, { onDelete: 'cascade' }),
+    /** Null for a manual task that belongs to no project */
+    projectId: uuid().references(() => projects.id, { onDelete: 'cascade' }),
+    deliverableId: uuid().references((): AnyPgColumn => projectDeliverables.id, { onDelete: 'cascade' }),
+    taskId: uuid().references((): AnyPgColumn => tasks.id, { onDelete: 'cascade' }),
     /** Null for the first placement (when the board was introduced) */
     fromStage: text().$type<ProjectBoardStage>(),
     toStage: text().$type<ProjectBoardStage>().notNull(),
@@ -288,7 +323,7 @@ export const projectStageTransitions = pgTable(
     note: text(),
     createdAt: ts().notNull().defaultNow(),
   },
-  (t) => [index().on(t.projectId, t.createdAt.desc())]
+  (t) => [index().on(t.projectId, t.createdAt.desc()), index().on(t.deliverableId, t.createdAt), index().on(t.taskId, t.createdAt)]
 );
 
 /** Replaces Project.teamMembers (ObjectId[]) */
@@ -345,6 +380,13 @@ export const tasks = pgTable(
     assigneeRole: text(),
     /** Optional business service the task is for (Catalog → Services: website, SEO, video…); any task, any role */
     serviceId: uuid().references(() => services.id, { onDelete: 'set null' }),
+    /**
+     * Column of a manual task (no production step) on the Project Task Board; null reads as To-Do. Moved only by an
+     * authorized user: completing the task never moves it.
+     */
+    boardStage: text().$type<ProjectBoardStage>(),
+    boardStageUpdatedAt: ts(),
+    boardStageUpdatedBy: uuid().references((): AnyPgColumn => users.id, { onDelete: 'set null' }),
     /** Archived tasks leave the board but stay for reports and history */
     archivedAt: ts(),
     archivedBy: uuid().references((): AnyPgColumn => users.id, { onDelete: 'set null' }),
@@ -479,6 +521,10 @@ export const attendance = pgTable(
     status: text().$type<AttendanceStatus>().notNull().default('PRESENT'),
     note: text(),
     markedBy: uuid().references(() => users.id, { onDelete: 'set null' }),
+    /** The approved leave that set this day's status (LEAVE or HALF_DAY); cleared when HR marks the day by hand */
+    leaveApplicationId: uuid().references((): AnyPgColumn => leaveApplications.id, { onDelete: 'set null' }),
+    /** The status the day had before the leave set it; null when the leave created the row. Restored on cancellation */
+    preLeaveStatus: text().$type<AttendanceStatus>(),
     ...timestamps,
   },
   (t) => [uniqueIndex().on(t.userId, t.date), index().on(t.date)]
@@ -994,6 +1040,8 @@ export const employees = pgTable(
     divisionId: uuid().references(() => divisions.id, { onDelete: 'set null' }),
     departmentId: uuid().references(() => departments.id, { onDelete: 'set null' }),
     designationId: uuid().references(() => designations.id, { onDelete: 'set null' }),
+    /** The manager this employee reports to: may approve their leave when the manager's role holds leave.approve_team */
+    reportingManagerId: uuid().references(() => users.id, { onDelete: 'set null' }),
     joiningDate: date({ mode: 'string' }),
     monthlySalary: doublePrecision().notNull().default(0),
     bankAccount: text(),
@@ -1073,6 +1121,8 @@ export const notifications = pgTable(
     metadata: jsonb().$type<Record<string, unknown>>(),
     /** Same key for the same event: a repeat of it for the same user is dropped instead of notifying twice */
     dedupeKey: text(),
+    /** When the recipient closed the dashboard pop-up for this notification; the notification itself stays */
+    popupDismissedAt: ts(),
     ...timestamps,
   },
   (t) => [
@@ -1558,6 +1608,129 @@ export const jobRuns = pgTable('job_runs', {
   lastDurationMs: integer(),
   lastError: text(),
 });
+
+
+// ─── Leave management ─────────────────────────────────────────────────────────
+
+export const LEAVE_STATUSES = ['PENDING', 'APPROVED', 'REJECTED', 'WITHDRAWN', 'CANCELLED'] as const;
+export type LeaveStatus = (typeof LEAVE_STATUSES)[number];
+export const LEAVE_DURATIONS = ['FULL_DAY', 'HALF_DAY', 'MULTI_DAY'] as const;
+export type LeaveDuration = (typeof LEAVE_DURATIONS)[number];
+export const HALF_DAY_SESSIONS = ['FIRST_HALF', 'SECOND_HALF'] as const;
+export type HalfDaySession = (typeof HALF_DAY_SESSIONS)[number];
+/** One counted day of a leave: weekly offs and holidays are left out when the application is made */
+export type LeaveDay = { date: string; weight: number };
+
+/**
+ * Leave types and their yearly entitlement, edited by HR in Leave Settings. `annualQuota` null means the type
+ * keeps no balance (unpaid leave, other): it can be applied for without limit.
+ */
+export const leaveTypes = pgTable(
+  'leave_types',
+  {
+    id: id(),
+    code: text().notNull().unique(),
+    name: text().notNull(),
+    isPaid: boolean().notNull().default(true),
+    annualQuota: numeric({ precision: 5, scale: 1, mode: 'number' }),
+    allowHalfDay: boolean().notNull().default(true),
+    requiresDocument: boolean().notNull().default(false),
+    active: boolean().notNull().default(true),
+    sortOrder: integer().notNull().default(0),
+    ...timestamps,
+  },
+  (t) => [index().on(t.active, t.sortOrder)]
+);
+
+/** Company holidays: never counted as leave days */
+export const leaveHolidays = pgTable('leave_holidays', {
+  id: id(),
+  date: date({ mode: 'string' }).notNull().unique(),
+  name: text().notNull(),
+  createdBy: uuid().references(() => users.id, { onDelete: 'set null' }),
+  ...timestamps,
+});
+
+/**
+ * An employee's leave of one type in one calendar year. `allocated` null follows the type's annual quota; HR can
+ * set it per employee. `used` changes only inside the transaction that approves or cancels a leave.
+ */
+export const leaveBalances = pgTable(
+  'leave_balances',
+  {
+    id: id(),
+    userId: uuid().notNull().references(() => users.id, { onDelete: 'cascade' }),
+    leaveTypeId: uuid().notNull().references(() => leaveTypes.id, { onDelete: 'cascade' }),
+    year: integer().notNull(),
+    allocated: numeric({ precision: 5, scale: 1, mode: 'number' }),
+    used: numeric({ precision: 5, scale: 1, mode: 'number' }).notNull().default(0),
+    updatedBy: uuid().references(() => users.id, { onDelete: 'set null' }),
+    ...timestamps,
+  },
+  (t) => [uniqueIndex().on(t.userId, t.leaveTypeId, t.year)]
+);
+
+export const leaveApplications = pgTable(
+  'leave_applications',
+  {
+    id: id(),
+    /** Shown as LV-000123 */
+    number: integer().generatedAlwaysAsIdentity().notNull().unique(),
+    userId: uuid().notNull().references(() => users.id, { onDelete: 'cascade' }),
+    /** Department and designation as they were when the employee applied */
+    departmentId: uuid().references(() => departments.id, { onDelete: 'set null' }),
+    departmentName: text(),
+    designationName: text(),
+    leaveTypeId: uuid().notNull().references(() => leaveTypes.id, { onDelete: 'restrict' }),
+    isPaid: boolean().notNull(),
+    durationType: text().$type<LeaveDuration>().notNull(),
+    halfDaySession: text().$type<HalfDaySession>(),
+    fromDate: date({ mode: 'string' }).notNull(),
+    toDate: date({ mode: 'string' }).notNull(),
+    totalDays: numeric({ precision: 5, scale: 1, mode: 'number' }).notNull(),
+    /** The days counted, worked out from weekly offs and holidays when the employee applied */
+    leaveDays: jsonb().$type<LeaveDay[]>().notNull().default([]),
+    reason: text().notNull(),
+    document: jsonb().$type<{ key: string; name: string; mime: string; size: number }>(),
+    status: text().$type<LeaveStatus>().notNull().default('PENDING'),
+    decidedBy: uuid().references(() => users.id, { onDelete: 'set null' }),
+    decidedAt: ts(),
+    decisionRemarks: text(),
+    /** The employee asked to cancel an approved leave; an approver cancels it or keeps it */
+    cancelRequestedAt: ts(),
+    cancelRequestReason: text(),
+    cancelledBy: uuid().references(() => users.id, { onDelete: 'set null' }),
+    cancelledAt: ts(),
+    cancelReason: text(),
+    withdrawnAt: ts(),
+    /** Days of attendance the approval left alone because the employee had already checked in */
+    attendanceSkipped: jsonb().$type<string[]>().notNull().default([]),
+    ...timestamps,
+  },
+  (t) => [
+    index().on(t.userId, t.fromDate, t.toDate),
+    index().on(t.status, t.fromDate),
+    index().on(t.departmentId),
+    index().on(t.createdAt.desc()),
+  ]
+);
+
+/** Audit trail of every leave application: applied, approved, rejected, withdrawn, cancellation requested, cancelled */
+export const leaveEvents = pgTable(
+  'leave_events',
+  {
+    id: id(),
+    applicationId: uuid().notNull().references(() => leaveApplications.id, { onDelete: 'cascade' }),
+    action: text().notNull(),
+    fromStatus: text(),
+    toStatus: text(),
+    actorId: uuid().references(() => users.id, { onDelete: 'set null' }),
+    remarks: text(),
+    metadata: jsonb().$type<Record<string, unknown>>(),
+    createdAt: ts().notNull().defaultNow(),
+  },
+  (t) => [index().on(t.applicationId, t.createdAt)]
+);
 
 // ─── Relations (used by db.query.* `with` to populate references) ─────────────
 // Relation names are mapped back to the legacy Mongo field names in lib/serialize.ts.

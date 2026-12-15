@@ -11,6 +11,8 @@ import { Label } from "@/components/ui/label";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { toast } from "sonner";
 import { Copy, Trash2, FileText } from "lucide-react";
+import { useStaffLeave } from "@/lib/leave";
+import { LeaveClashWarning } from "@/components/leave/StaffLeaveHints";
 import { TaskTimeBreakdown, type StatusPeriod, type TaskTiming } from "@/components/tasks/TaskTimeTracking";
 
 /**
@@ -110,6 +112,8 @@ export function TaskDetailDialog({ open, loading, task, fetchedAt, users, onClos
     deadline: task?.deadline ? task.deadline.slice(0, 10) : "",
   }));
   const production = task?.production ?? null;
+  const { data: staffLeave } = useStaffLeave();
+  const leaveTag = (id: string) => (staffLeave?.leaves.some((l) => l.userId === id && l.leaveDays.includes(staffLeave.today)) ? " (on leave)" : "");
   const readOnly = task?.canEdit === false;
   const [crewMain, setCrewMain] = useState(production?.main.assignedTo ?? "");
   const [crewExtras, setCrewExtras] = useState<Record<string, string>>(() =>
@@ -221,7 +225,7 @@ export function TaskDetailDialog({ open, loading, task, fetchedAt, users, onClos
                     disabled={production.main.status === "COMPLETED"}
                   >
                     <option value="">Unassigned</option>
-                    {peopleFor(users, production.main).map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}
+                    {peopleFor(users, production.main).map((u) => <option key={u.id} value={u.id}>{u.name}{leaveTag(u.id)}</option>)}
                   </select>
                 </div>
               ) : (
@@ -229,7 +233,7 @@ export function TaskDetailDialog({ open, loading, task, fetchedAt, users, onClos
                   <Label>Assigned to</Label>
                   <select value={form.assignedTo} onChange={set("assignedTo")} className={fieldCls}>
                     <option value="">Unassigned</option>
-                    {users.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}
+                    {users.map((u) => <option key={u.id} value={u.id}>{u.name}{leaveTag(u.id)}</option>)}
                   </select>
                 </div>
               )}
@@ -238,6 +242,17 @@ export function TaskDetailDialog({ open, loading, task, fetchedAt, users, onClos
                 <Input type="date" value={form.deadline} onChange={set("deadline")} />
                 {production?.item && <ItemDeadlineNote item={production.item} taskDay={form.deadline} />}
               </div>
+              {!readOnly && (production ? crewMain : form.assignedTo) && (
+                <div className="col-span-2">
+                  <LeaveClashWarning
+                    leaves={staffLeave?.leaves}
+                    userId={production ? crewMain : form.assignedTo}
+                    today={staffLeave?.today}
+                    deadlineDay={form.deadline || null}
+                    name={users.find((u) => u.id === (production ? crewMain : form.assignedTo))?.name}
+                  />
+                </div>
+              )}
               {production?.extras.map((slot) => {
                 const started = !!slot.status && slot.status !== "BACKLOG" && slot.status !== "TO_DO";
                 return (
@@ -251,7 +266,7 @@ export function TaskDetailDialog({ open, loading, task, fetchedAt, users, onClos
                     >
                       {/* Once the artist has started, their task can go to another artist but not be dropped */}
                       {!started && <option value="">Not needed</option>}
-                      {peopleFor(users, slot).map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}
+                      {peopleFor(users, slot).map((u) => <option key={u.id} value={u.id}>{u.name}{leaveTag(u.id)}</option>)}
                     </select>
                     {EXTRA_ROLE_HINTS[slot.role] && <p className="text-xs text-muted-foreground">{EXTRA_ROLE_HINTS[slot.role]}</p>}
                   </div>

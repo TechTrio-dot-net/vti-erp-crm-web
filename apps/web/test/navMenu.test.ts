@@ -26,8 +26,8 @@ describe('Sidebar menu permissions', () => {
     const held = ['quotations.view', navSlug('/crm/leads'), navSlug('/tasks')];
     const can = (p: string | string[]) => [p].flat().some((s) => held.includes(s));
     expect(hasMenuSettings('HR', held)).toBe(true);
-    // …plus everyone's own task board
-    expect(hrefs(visibleGroups('HR', can, true))).toEqual(['/quotations', '/crm/leads', '/tasks', '/my-tasks']);
+    // …plus everyone's own leave page and task board
+    expect(hrefs(visibleGroups('HR', can, true))).toEqual(['/leave', '/quotations', '/crm/leads', '/tasks', '/my-tasks']);
   });
 
   it('keeps the built-in menu until then, and pre-ticks it', () => {

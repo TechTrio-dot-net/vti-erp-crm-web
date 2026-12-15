@@ -18,7 +18,7 @@ type EmployeeStatus = "active" | "inactive" | "on_leave" | "terminated";
 
 type Employee = {
   id: string; userId: string | null; employeeCode: string | null; name: string; email: string | null; phone: string | null;
-  divisionId: string | null; departmentId: string | null; designationId: string | null; joiningDate: string | null; monthlySalary: number;
+  divisionId: string | null; departmentId: string | null; designationId: string | null; reportingManagerId: string | null; joiningDate: string | null; monthlySalary: number;
   bankAccount: string | null; ifsc: string | null; pan: string | null; address: string | null; status: EmployeeStatus;
   divisionName: string | null; departmentName: string | null; designationName: string | null;
   username: string | null; role: string | null; loginActive: boolean | null; lastLoginAt: string | null;
@@ -31,7 +31,7 @@ const STATUSES: { value: EmployeeStatus; label: string; badge: string }[] = [
   { value: "terminated", label: "Terminated", badge: "badge-red" },
 ];
 
-const FIELDS = ["employeeCode", "name", "email", "phone", "designationId", "divisionId", "departmentId", "joiningDate", "monthlySalary", "bankAccount", "ifsc", "pan", "address", "status"] as const;
+const FIELDS = ["employeeCode", "name", "email", "phone", "designationId", "divisionId", "departmentId", "reportingManagerId", "joiningDate", "monthlySalary", "bankAccount", "ifsc", "pan", "address", "status"] as const;
 type Form = Record<(typeof FIELDS)[number], string> & { loginEnabled: boolean; loginRole: string; loginPassword: string; loginUsername: string; linkUserId: string };
 const EMPTY: Form = {
   ...(Object.fromEntries(FIELDS.map((f) => [f, f === "status" ? "active" : ""])) as Record<(typeof FIELDS)[number], string>),
@@ -186,6 +186,14 @@ export default function EmployeesPage() {
                   <option value="">—</option>
                   {departments?.filter((d) => !form.divisionId || d.divisionId === form.divisionId).map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
                 </select>
+              </div>
+              <div className="space-y-1.5">
+                <Label>Reporting manager</Label>
+                <select value={form.reportingManagerId} onChange={set("reportingManagerId")} className={`${selectCls} w-full`}>
+                  <option value="">—</option>
+                  {users?.filter((u) => u.id !== editing?.userId).map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}
+                </select>
+                <p className="text-xs text-muted-foreground">Approves this employee&apos;s leave along with HR and admins.</p>
               </div>
               <div className="space-y-1.5"><Label>Monthly salary (₹)</Label><Input type="number" min={0} value={form.monthlySalary} onChange={set("monthlySalary")} /></div>
               <div className="space-y-1.5">

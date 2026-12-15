@@ -7,7 +7,7 @@ import {
   FolderKanban, CheckSquare, Clock, Calendar, TrendingUp,
   Megaphone, UserCog, Search, Headset, ShieldCheck, Database, Briefcase, Settings2,
   FileSignature, IndianRupee, Layers, Mic, Star, Tag, Globe, Film, Timer,
-  Shield, SlidersHorizontal, Activity, PieChart, Sparkles, Clapperboard, ListTodo, CalendarCheck, StickyNote,
+  Shield, SlidersHorizontal, Activity, PieChart, Sparkles, Clapperboard, ListTodo, CalendarCheck, StickyNote, CalendarDays, CalendarRange,
 } from "lucide-react";
 
 export type Permission = string | string[];
@@ -35,6 +35,12 @@ export const NAV: NavGroup[] = [
     { href: "/team",          label: "Team Workload", icon: Users },
     { href: "/search",        label: "Search",        icon: Search },
     { href: "/notifications", label: "Notifications", icon: Bell },
+  ]},
+  // Leave: every staff member applies (always shown); approving and configuring follow Roles & Permissions
+  { section: "Leave", icon: CalendarDays, items: [
+    { href: "/leave",          label: "My Leaves",        icon: CalendarDays,      always: true },
+    { href: "/leave/manage",   label: "Leave Management", icon: CalendarRange,     permission: ["leave.approve_all", "leave.approve_team"] },
+    { href: "/leave/settings", label: "Leave Settings",   icon: SlidersHorizontal, permission: "leave.settings" },
   ]},
   // Production workflow: employees' own tasks, coordination's control room, admins' overview and attendance
   { section: "Production", icon: Clapperboard, items: [

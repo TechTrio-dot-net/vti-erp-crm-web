@@ -37,6 +37,11 @@ export const PERMISSIONS: Record<string, [string, string]> = {
   'departments.manage': ['Manage departments', 'organization'],
   'designations.manage': ['Manage designations', 'organization'],
 
+  // Applying for leave needs no permission: every staff account can. These decide who approves and configures it.
+  'leave.approve_all': ['Approve, reject and cancel leave of every department', 'leave'],
+  'leave.approve_team': ['Approve, reject and cancel leave of their reporting employees and department', 'leave'],
+  'leave.settings': ['Manage leave types, entitlements, holidays and weekly offs', 'leave'],
+
   'masters.bdm': ['Manage BDM Master (add, edit, calling rotation)', 'masters'],
   'masters.categories': ['Manage lead categories and sub-categories', 'masters'],
 
@@ -81,14 +86,14 @@ export const SYSTEM_ROLES: [string, string, string, string[]][] = [
     'PROJECT_MANAGER',
     'Project Manager',
     'Projects, team quotations and reports',
-    [...EMPLOYEE, 'quotations.view_all', 'quotations.update', 'artists.assign', 'employees.view', 'reports.view'],
+    [...EMPLOYEE, 'quotations.view_all', 'quotations.update', 'artists.assign', 'employees.view', 'reports.view', 'leave.approve_team'],
   ],
   ['SALES', 'Sales (BDM)', 'Sales CRM and their own quotations', [...EMPLOYEE, 'business_report.view_own', 'leads.quality.update']],
   [
     'HR',
     'HR',
     'Employee records, departments, designations and salaries',
-    ['dashboard.view', 'payments.record', 'employees.view', 'employees.manage', 'departments.manage', 'designations.manage'],
+    ['dashboard.view', 'payments.record', 'employees.view', 'employees.manage', 'departments.manage', 'designations.manage', 'leave.approve_all', 'leave.settings'],
   ],
   ['TEAM_MEMBER', 'Team Member', 'Tasks, time tracking and their own quotations', EMPLOYEE],
   ['DEVELOPER', 'Developer', 'Project tasks and time tracking', []],

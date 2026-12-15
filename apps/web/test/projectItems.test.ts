@@ -51,11 +51,14 @@ describe('Projects with several items', () => {
     expect(detail.projectStatus).toBe('ACTIVE');
   });
 
-  it('completes the project once every item has finished every step', async () => {
+  it('keeps the project active once every item has finished every step, until coordination completes it', async () => {
     const { body: project } = await create({ workflow: ['script', 'recording'], projectType: 'voiceover', itemCount: 2 }).expect(201);
     expect(project.itemLabel).toBe('Voice over');
     for (const t of await tasksOf(project.id)) await move(t.id, 'COMPLETED');
-    const detail = (await as(pm).get(`/api/projects/${project.id}`).expect(200)).body;
+    let detail = (await as(pm).get(`/api/projects/${project.id}`).expect(200)).body;
+    expect(detail.projectStatus).toBe('ACTIVE');
+    await as(pm).post(`/api/project-board/${project.id}/complete`).send({ confirmIncomplete: true }).expect(200);
+    detail = (await as(pm).get(`/api/projects/${project.id}`).expect(200)).body;
     expect(detail.projectStatus).toBe('COMPLETED');
   });
 
