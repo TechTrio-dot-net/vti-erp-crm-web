@@ -61,6 +61,7 @@ const RECENT_COMPLETED_DAYS = 30;
 /** Most items one "start production" may move at once (a bulk order is at most this big anyway) */
 const MAX_START = 1000;
 
+/** Coordination, admins and super admins: move any card, and complete or reopen projects */
 export const canMoveCards = (role: string) => canManageTaskBoards(role);
 
 function scopeFor(actor: Actor): WorkScope {
@@ -497,7 +498,8 @@ export async function getBoard(actor: Actor, options: { completed?: 'recent' | '
     hiddenCompleted = (a?.n ?? 0) + (b?.n ?? 0);
   }
 
-  return { canMove: canMoveCards(actor.role), scope, hiddenCompleted, cards };
+  // Everyone with the board drags the cards on it; the board only holds the cards they may see
+  return { canMove: true, scope, hiddenCompleted, cards };
 }
 
 // ─── Project details ─────────────────────────────────────────────────────────
@@ -813,7 +815,8 @@ export async function getDeliverableDetails(actor: Actor, id: string) {
     },
     project: { id: project.id, projectName: project.projectName, clientName: project.clientName, projectStatus: project.projectStatus, itemCount, itemLabel: project.itemLabel },
     scope,
-    canMove: canMoveCards(actor.role),
+    // Whoever can open the deliverable can move it
+    canMove: true,
     allowedStages: stagesForSteps(project.workflow.map((s) => s.key)),
     tasks: itemTasks.map((t) => ({
       ...t,
@@ -828,6 +831,14 @@ export async function getDeliverableDetails(actor: Actor, id: string) {
 }
 
 // ─── Moving cards ────────────────────────────────────────────────────────────
+
+/**
+ * Moving a card: coordination, admins and super admins move any card; everybody else the cards on their own board
+ * (their deliverables, their own manual tasks). Returns whether the actor moves any card.
+ */
+function cardMover(actor: Actor): { anyCard: boolean; scope: WorkScope } {
+  return { anyCard: canMoveCards(actor.role), scope: scopeFor(actor) };
+}
 
 function requireMover(actor: Actor) {
   if (!canMoveCards(actor.role)) throw new HttpError(403, 'Only coordination, admins and super admins move cards on the board');
@@ -898,8 +909,9 @@ async function applyDeliverableMove(
  * silently undoing it.
  */
 export async function moveDeliverable(actor: Actor, id: string, body: { stage?: unknown; fromStage?: unknown; note?: unknown }) {
-  requireMover(actor);
+  const { anyCard, scope } = cardMover(actor);
   const stage = parseStage(body.stage);
+  if (!anyCard) await loadVisibleDeliverable(actor, scope, id);
   const note = parseNote(body.note);
   const result = await db.transaction(async (tx) => {
     const [d] = await tx
@@ -934,7 +946,7 @@ export async function moveDeliverable(actor: Actor, id: string, body: { stage?: 
  * move the same item twice or more items than remain.
  */
 export async function startDeliverables(actor: Actor, projectId: string, body: { stage?: unknown; itemNos?: unknown; count?: unknown; note?: unknown }) {
-  requireMover(actor);
+  const { anyCard, scope } = cardMover(actor);
   const stage = parseStage(body.stage);
   if (stage === 'TO_DO') throw new HttpError(400, 'Choose the column to move them to');
   const note = parseNote(body.note);
@@ -954,6 +966,13 @@ export async function startDeliverables(actor: Actor, projectId: string, body: {
       throw new HttpError(400, `${PROJECT_BOARD_STAGE_LABELS[stage]} is not a stage of this project`);
     }
     await ensureDeliverables(tx, [projectId]);
+    if (!anyCard && wanted) {
+      const mine = await tx
+        .select({ itemNo: projectDeliverables.itemNo })
+        .from(projectDeliverables)
+        .where(and(eq(projectDeliverables.projectId, projectId), inArray(projectDeliverables.itemNo, wanted as number[]), deliverableScope(actor, scope)));
+      if (mine.length !== wanted.length) throw new HttpError(403, "You can only move the items assigned to you");
+    }
     const waiting = await tx
       .select({ id: projectDeliverables.id, projectId: projectDeliverables.projectId, itemNo: projectDeliverables.itemNo, stage: projectDeliverables.boardStage })
       .from(projectDeliverables)
@@ -962,7 +981,9 @@ export async function startDeliverables(actor: Actor, projectId: string, body: {
           eq(projectDeliverables.projectId, projectId),
           eq(projectDeliverables.boardStage, 'TO_DO'),
           sql`${projectDeliverables.itemNo} <= greatest(${project.itemCount}, 1)`,
-          wanted ? inArray(projectDeliverables.itemNo, wanted as number[]) : undefined
+          wanted ? inArray(projectDeliverables.itemNo, wanted as number[]) : undefined,
+          // Only the items on the actor's own board
+          anyCard ? undefined : deliverableScope(actor, scope)
         )
       )
       .orderBy(asc(projectDeliverables.itemNo))
@@ -985,7 +1006,7 @@ export async function startDeliverables(actor: Actor, projectId: string, body: {
 
 /** Moves a manual task card. Only its column changes: its status, assignee and deadline stay as they are. */
 export async function moveTask(actor: Actor, taskId: string, body: { stage?: unknown; fromStage?: unknown; note?: unknown }) {
-  requireMover(actor);
+  const { anyCard } = cardMover(actor);
   const stage = parseStage(body.stage);
   const note = parseNote(body.note);
   const result = await db.transaction(async (tx) => {
@@ -998,6 +1019,7 @@ export async function moveTask(actor: Actor, taskId: string, body: { stage?: unk
     if (!t) throw new HttpError(404, 'Task not found');
     if (t.step) throw new HttpError(400, 'A production task moves with its deliverable');
     if (t.archivedAt) throw new HttpError(400, 'Restore the task first');
+    if (!anyCard && t.assignedTo !== actor.id) throw new HttpError(403, "You can't move this person's tasks");
     if (t.assignedTo && t.assignedTo !== actor.id) {
       const [assignee] = await tx.select({ role: users.role }).from(users).where(eq(users.id, t.assignedTo)).limit(1);
       if (!canManageRole(actor.role, assignee?.role)) throw new HttpError(403, "You can't move this person's tasks");

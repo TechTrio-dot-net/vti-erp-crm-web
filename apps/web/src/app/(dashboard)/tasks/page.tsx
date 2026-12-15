@@ -276,10 +276,8 @@ export default function ProjectTaskBoardPage() {
           <h1 className="page-title">Project Task Board</h1>
           <p className="page-subtitle">
             {data?.scope === "own"
-              ? "The deliverables and tasks assigned to you. Coordination moves the cards."
-              : canMove
-                ? "Every video is its own card. Drag a card to change its stage; drag a project card to start some of its videos."
-                : "Stages are moved by coordination and admins."}
+              ? "The deliverables and tasks assigned to you. Drag a card to change its stage."
+              : "Every video is its own card. Drag a card to change its stage; drag a project card to start some of its videos."}
           </p>
         </div>
         <TaskBoardTabs />

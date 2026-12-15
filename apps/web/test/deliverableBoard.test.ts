@@ -134,11 +134,12 @@ describe('Project Task Board: deliverables, manual tasks and role visibility', (
     expect(mine.tasks.map((t: { id: string }) => t.id)).toEqual([task.id]);
     expect(await db.select().from(tasks).where(sql`${tasks.workflowStep} IS NULL`)).toHaveLength(1);
 
-    // Any column, but only coordination moves it; completing it does not move the card
+    // Any column; the assignee and coordination move it, nobody else; completing it does not move the card
     expect(card.allowedStages).toEqual(['TO_DO', 'SCRIPT', 'SHOOT', 'EDIT', 'CLIENT_APPROVAL', 'CHANGES', 'COMPLETED']);
     for (const stage of ['SCRIPT', 'SHOOT', 'EDIT']) await as(coordinator).patch(`/api/project-board/tasks/${task.id}/stage`).send({ stage }).expect(200);
     await as(coordinator).patch(`/api/project-board/tasks/${task.id}/stage`).send({ stage: 'NOWHERE' }).expect(400);
-    await as(writer).patch(`/api/project-board/tasks/${task.id}/stage`).send({ stage: 'CLIENT_APPROVAL' }).expect(403);
+    await as(editor).patch(`/api/project-board/tasks/${task.id}/stage`).send({ stage: 'CLIENT_APPROVAL' }).expect(403);
+    await as(writer).patch(`/api/project-board/tasks/${task.id}/stage`).send({ stage: 'CHANGES' }).expect(200);
     await as(coordinator).patch(`/api/project-board/tasks/${task.id}/stage`).send({ stage: 'CLIENT_APPROVAL' }).expect(200);
     await as(writer).post(`/api/employee-tasks/${task.id}/complete`).expect(200);
     const after = (await board(coordinator)).cards.find((c) => c.id === task.id)!;
@@ -180,7 +181,7 @@ describe('Project Task Board: deliverables, manual tasks and role visibility', (
     await assign(project.id, 'video_edit', 4, editor);
     await start(project.id, { stage: 'EDIT', itemNos: [3] }).expect(200);
     const { cards, canMove, scope } = await board(editor);
-    expect({ canMove, scope }).toEqual({ canMove: false, scope: 'own' });
+    expect({ canMove, scope }).toEqual({ canMove: true, scope: 'own' });
     expect(cards.map((c) => [c.kind, c.label, c.stage]).sort()).toEqual([
       ['deliverable', 'Video 03 / 20', 'EDIT'],
       ['deliverable', 'Video 04 / 20', 'TO_DO'],
@@ -194,7 +195,7 @@ describe('Project Task Board: deliverables, manual tasks and role visibility', (
     await as(editor).get(`/api/project-board/deliverables/${(await deliverable(project.id, 3)).id}`).expect(200);
   });
 
-  it('11: coordinators and admins see every project and can move; a BDM sees only their own projects', async () => {
+  it('11: coordinators and admins see every project; a BDM sees only their own projects; all can drag what they see', async () => {
     const a = await newProject('Alpha', 3);
     const b = await newProject('Beta');
     for (const who of [coordinator, superAdmin]) {
@@ -203,17 +204,18 @@ describe('Project Task Board: deliverables, manual tasks and role visibility', (
       expect(new Set(cards.map((c) => c.projectId))).toEqual(new Set([a.id, b.id]));
     }
     const { cards, canMove } = await board(bdm);
-    expect(canMove).toBe(false);
+    expect(canMove).toBe(true);
     expect(cards).toEqual([]);
   });
 
-  it('12: refuses every board change and direct link to people who may not see or move the work', async () => {
+  it('12: staff move only their own cards; refuses other changes and direct links to work they may not see', async () => {
     const project = await newProject('Locked', 4);
     await assign(project.id, 'script', 1, writer);
     const d1 = await deliverable(project.id, 1);
     const d2 = await deliverable(project.id, 2);
-    await moveItem(d1.id, 'SCRIPT', writer).expect(403);
-    await start(project.id, { stage: 'SCRIPT', count: 1 }, writer).expect(403);
+    await moveItem(d2.id, 'SCRIPT', writer).expect(403);
+    await start(project.id, { stage: 'SCRIPT', itemNos: [2] }, writer).expect(403);
+    await start(project.id, { stage: 'SCRIPT', itemNos: [1, 2] }, writer).expect(403);
     await as(writer).post(`/api/project-board/${project.id}/complete`).send({ confirmIncomplete: true }).expect(403);
     await as(writer).get(`/api/project-board/deliverables/${d2.id}`).expect(403);
     await as(writer).get(`/api/project-board/deliverables/${d1.id}`).expect(200);
@@ -221,6 +223,15 @@ describe('Project Task Board: deliverables, manual tasks and role visibility', (
     await as(writer).get(`/api/tasks/${other.id}`).expect(403);
     await as(developer).get(`/api/project-board/deliverables/00000000-0000-4000-8000-000000000000`).expect(404);
     expect((await deliverable(project.id, 1)).boardStage).toBe('TO_DO');
+    // Their own item: dragged on their own board
+    await moveItem(d1.id, 'SCRIPT', writer).expect(200);
+    expect((await deliverable(project.id, 1)).boardStage).toBe('SCRIPT');
+    expect((await deliverable(project.id, 2)).boardStage).toBe('TO_DO');
+    // The grouped card starts only their own items
+    await assign(project.id, 'script', 3, writer);
+    await start(project.id, { stage: 'SCRIPT', count: 2 }, writer).expect(409);
+    await start(project.id, { stage: 'SCRIPT', count: 1 }, writer).expect(200);
+    expect((await deliverables(project.id)).map((d) => d.boardStage)).toEqual(['SCRIPT', 'TO_DO', 'SCRIPT', 'TO_DO']);
   });
 
   it('13: reassigning a video moves who can see it, and keeps the card where it is', async () => {
