@@ -11,8 +11,9 @@ import { STEP_LABELS } from "@/lib/projectWorkflow";
 import { ErrorState, LoadingBlock, PageHeader, StatCard } from "@/components/crm/ui";
 import { Button } from "@/components/ui/button";
 import { formatDuration } from "@/components/tasks/TaskTimeTracking";
-import { AttendanceCard, LiveTimer, type TaskRow, type Timing } from "@/components/production/shared";
+import { LiveTimer, type TaskRow, type Timing } from "@/components/production/shared";
 import { LeaveDashboardWidget } from "@/components/leave/LeaveDashboardWidget";
+import { AttendanceCard } from "@/components/attendance/AttendanceCard";
 
 type Dashboard = {
   role: string;
@@ -50,6 +51,7 @@ export default function MyProductionPage() {
         <Button variant="outline" onClick={toBoard}>Open Tasks board</Button>
         {canMonitorProduction(role) && isPathEnabled("/production/manage") && <Button variant="outline" onClick={() => router.push("/production/manage")}>Production control</Button>}
       </PageHeader>
+      <AttendanceCard />
       <LeaveDashboardWidget />
 
       <div className="grid grid-cols-2 md:grid-cols-4 xl:grid-cols-8 gap-4">
@@ -87,7 +89,6 @@ export default function MyProductionPage() {
             ))
           )}
         </div>
-        <AttendanceCard />
       </div>
 
     </div>

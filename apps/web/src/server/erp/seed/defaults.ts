@@ -58,6 +58,16 @@ export const SETTINGS: [string, string, SettingType, string, unknown][] = [
   // Absences without approved leave count as unpaid from this date on. Defaults to the day the setting is first
   // created (the deploy), so days before the rule existed are never charged.
   ['leave', 'leave.unpaid_from', 'string', 'Count absences without approved leave as unpaid from (YYYY-MM-DD)', todayLocal()],
+  // Attendance policy. HR edits these on the Attendance page (attendance.manage).
+  ['attendance', 'attendance.office_start', 'string', 'Office start time (HH:MM)', '10:30'],
+  ['attendance', 'attendance.office_end', 'string', 'Office end time (HH:MM)', '19:00'],
+  ['attendance', 'attendance.late_grace_minutes', 'number', 'Minutes after the start time before a punch in counts as late', 15],
+  ['attendance', 'attendance.early_grace_minutes', 'number', 'Minutes before the end time a punch out may be without counting as early', 0],
+  ['attendance', 'attendance.late_marks_per_half_day', 'number', 'Late arrivals in a month that count as half a day of leave (0 = off)', 3],
+  ['attendance', 'attendance.full_day_minutes', 'number', 'Working minutes (after breaks) for a full day; more is overtime', 510],
+  ['attendance', 'attendance.half_day_minutes', 'number', 'Working minutes (after breaks) below which a day counts as short', 240],
+  ['attendance', 'attendance.default_break_minutes', 'number', 'Break minutes deducted when none is entered', 0],
+  ['attendance', 'attendance.punch_out_reminder_minutes', 'number', 'Minutes after the end time to remind an employee who has not punched out', 30],
 ];
 
 /** code, name, paid, yearly entitlement (null: no balance kept), order. HR edits them in Leave Settings. */

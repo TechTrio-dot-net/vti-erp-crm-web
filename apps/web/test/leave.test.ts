@@ -41,7 +41,7 @@ describe('Leave management', () => {
     await seedTestCatalog();
     // The Admin test role is a custom role: give it leave approval the way Roles & Permissions would
     await db.update(roles).set({ permissions: ['leave.approve_all'] }).where(eq(roles.slug, 'ADMIN'));
-    await db.insert(roles).values({ slug: 'SCRIPT_WRITER', name: 'Script Writer', permissions: [] }).onConflictDoNothing();
+    await db.insert(roles).values({ slug: 'SCRIPT_WRITER', name: 'Script Writer', permissions: ['attendance.punch'] }).onConflictDoNothing();
     invalidateRoleCache();
 
     superAdmin = await actingAsRole('SUPER_ADMIN', { name: 'Super' });

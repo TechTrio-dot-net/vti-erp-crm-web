@@ -42,6 +42,8 @@ export const ROLE = {
 } as const;
 
 const ADMIN_PERMISSIONS = [
+  // As migration 0030 grants it to the Admin roles
+  'attendance.manage',
   'dashboard.view',
   'quotations.view',
   'quotations.view_all',

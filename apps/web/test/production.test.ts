@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { and, sql } from 'drizzle-orm';
 import { actingAsRole, api, as, db, eq, resetDb, type Actor } from './harness';
-import { activities, clients, notifications, projects, tasks } from '../src/server/db/schema';
+import { activities, clients, notifications, projects, roles, tasks } from '../src/server/db/schema';
+import { invalidateRoleCache } from '../src/server/erp/context';
 import { signAccessToken } from '../src/server/lib/auth';
 
 const MIN = 60_000;
@@ -41,6 +42,9 @@ describe('Production workflow', () => {
 
   beforeEach(async () => {
     await resetDb();
+    // As migration 0030 grants it: the Admin roles manage attendance
+    await db.insert(roles).values({ slug: 'VTI_ADMIN', name: 'Admin (VTI)', permissions: ['attendance.manage'] }).onConflictDoNothing();
+    invalidateRoleCache();
     coordinator = await actingAsRole('VTI_COORDINATION', { name: 'Coord' });
     superAdmin = await actingAsRole('SUPER_ADMIN');
     admin = await actingAsRole('VTI_ADMIN');

@@ -13,6 +13,7 @@ const SIGNAL_QUERIES: Record<string, string[][]> = {
   kanban: [["projects"], ["tasks"], ["project"], ["production"], ["project-board"], ["employee-tasks"]],
   crm: [["crm"]],
   leave: [["leave"], ["attendance"], ["notifications"]],
+  attendance: [["attendance"], ["notifications"]],
 };
 
 const VISIBLE_MS = 8_000;

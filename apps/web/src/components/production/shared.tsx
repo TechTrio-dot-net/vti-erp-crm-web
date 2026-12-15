@@ -1,10 +1,9 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import {
-  AlertTriangle, CalendarClock, Download, Eye, FileText, Film, Globe, Image as ImageIcon, Link2, Loader2, LogIn, LogOut, Music, Paperclip, Trash2,
+  AlertTriangle, Download, Eye, FileText, Film, Globe, Image as ImageIcon, Link2, Loader2, Music, Paperclip, Trash2,
 } from "lucide-react";
 import { api, apiDownload, authedFetch } from "@/lib/api";
 import { fmtDateTime } from "@/lib/crm";
@@ -297,59 +296,8 @@ export function ActivityTimeline({ rows, showProject = false }: { rows: Activity
 
 // ─── Attendance ─────────────────────────────────────────────────────────────────────────────────────────────────
 
-type AttendanceRow = { status: string; checkInAt: string | null; checkOutAt: string | null } | null;
-
-/** Check-in / check-out card for the employee dashboard (attendance only: it never starts or stops a task timer) */
-export function AttendanceCard() {
-  const queryClient = useQueryClient();
-  const { data, isLoading } = useQuery({
-    queryKey: ["attendance", "me"],
-    queryFn: () => api<{ today: AttendanceRow }>("/attendance/me"),
-  });
-  const mutate = useMutation({
-    mutationFn: (action: "check-in" | "check-out") => api(`/attendance/${action}`, { method: "POST" }),
-    onSuccess: (_d, action) => {
-      toast.success(action === "check-in" ? "Checked in" : "Checked out");
-      queryClient.invalidateQueries({ queryKey: ["attendance"] });
-      queryClient.invalidateQueries({ queryKey: ["production", "me"] });
-    },
-    onError: (err: Error) => toast.error(err.message),
-  });
-  const today = data?.today;
-  const checkedIn = !!today?.checkInAt && !today?.checkOutAt;
-  const now = useTick(checkedIn, 60_000);
-  const done = !!today?.checkOutAt;
-  const onLeave = today?.status === "LEAVE";
-  const minutes = today?.checkInAt ? Math.round(((today.checkOutAt ? new Date(today.checkOutAt).getTime() : now) - new Date(today.checkInAt).getTime()) / 60000) : 0;
-
-  return (
-    <div className="card p-5 flex flex-col gap-3">
-      <div className="flex items-start justify-between">
-        <p className="text-[13px] font-medium text-muted-foreground">Attendance today</p>
-        <div className="icon-chip size-9 icon-chip-sky"><CalendarClock className="size-4" /></div>
-      </div>
-      {isLoading ? (
-        <Loader2 className="size-4 animate-spin" />
-      ) : (
-        <>
-          <p className="text-lg font-bold">
-            {onLeave ? "On leave" : checkedIn ? "Present" : done ? "Checked out" : today?.status === "ABSENT" ? "Absent" : "Not checked in"}
-          </p>
-          <p className="text-xs text-muted-foreground">
-            {today?.checkInAt ? `In ${fmtDateTime(today.checkInAt)}` : "Check in when you start your day"}
-            {today?.checkOutAt ? ` · Out ${fmtDateTime(today.checkOutAt)}` : ""}
-            {minutes > 0 ? ` · ${Math.floor(minutes / 60)}h ${minutes % 60}m` : ""}
-          </p>
-          {!onLeave && !done && (
-            <Button size="sm" variant={checkedIn ? "outline" : "default"} disabled={mutate.isPending} onClick={() => mutate.mutate(checkedIn ? "check-out" : "check-in")}>
-              {checkedIn ? <><LogOut className="size-3.5" />Check out</> : <><LogIn className="size-3.5" />Check in</>}
-            </Button>
-          )}
-        </>
-      )}
-    </div>
-  );
-}
+/** The dashboard punch card lives in components/attendance */
+export { AttendanceCard } from "@/components/attendance/AttendanceCard";
 
 export const attendanceBadge = (status?: string | null, checkInAt?: string | null, checkOutAt?: string | null) => {
   if (status === "LEAVE") return <span className="badge badge-purple">On leave</span>;

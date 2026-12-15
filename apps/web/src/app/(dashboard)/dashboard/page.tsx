@@ -17,6 +17,7 @@ import {
 import { Skeleton, SkeletonCard } from "@/components/ui/skeleton";
 import { KpiDetails, type KpiKind } from "@/components/dashboard/KpiDetails";
 import { LeaveDashboardWidget } from "@/components/leave/LeaveDashboardWidget";
+import { AttendanceCard } from "@/components/attendance/AttendanceCard";
 
 function formatRevenue(n: number) {
   if (n >= 10000000) return `₹${(n / 10000000).toFixed(1)}Cr`;
@@ -104,6 +105,8 @@ function PersonalDashboard() {
         </h1>
         <p className="text-muted-foreground text-sm mt-0.5">{today}</p>
       </div>
+
+      <AttendanceCard />
 
       <LeaveDashboardWidget />
 
@@ -376,6 +379,8 @@ function AdminDashboard() {
         <h1 className="text-2xl font-bold tracking-tight text-foreground">Dashboard</h1>
         <p className="text-muted-foreground text-sm mt-0.5">{today}</p>
       </div>
+
+      <AttendanceCard />
 
       <LeaveDashboardWidget />
 

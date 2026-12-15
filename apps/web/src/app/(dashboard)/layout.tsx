@@ -18,6 +18,7 @@ import { LeadDrawer } from "@/components/crm/LeadDrawer";
 import { AddInquiryDialog } from "@/components/crm/AddInquiryDialog";
 import { ReorderReminderDialog } from "@/components/crm/ReorderReminderDialog";
 import { LeavePopups } from "@/components/leave/LeavePopups";
+import { AttendancePopups } from "@/components/attendance/AttendancePopups";
 import { ModuleOff } from "@/components/ModuleOff";
 import { disabledModuleFor } from "@/lib/modules";
 import { Button } from "@/components/ui/button";
@@ -311,6 +312,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
       <AddInquiryDialog />
       <ReorderReminderDialog />
       <LeavePopups />
+      <AttendancePopups />
     </div>
   );
 }

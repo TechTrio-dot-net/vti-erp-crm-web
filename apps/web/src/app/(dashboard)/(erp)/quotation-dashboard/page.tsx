@@ -13,6 +13,7 @@ import { Alert, Card, CardHeader, PageHeader } from "@/components/erp/ui/Card";
 import { buttonClass } from "@/components/erp/ui/Button";
 import { Icon } from "@/components/erp/ui/Icon";
 import { LeaveDashboardWidget } from "@/components/leave/LeaveDashboardWidget";
+import { AttendanceCard } from "@/components/attendance/AttendanceCard";
 
 export default function DashboardPage() {
   return (
@@ -69,6 +70,7 @@ function Dashboard() {
       )}
 
       <div className="mb-6">
+        <AttendanceCard />
         <LeaveDashboardWidget />
       </div>
 

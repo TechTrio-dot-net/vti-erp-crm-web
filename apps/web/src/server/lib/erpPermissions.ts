@@ -42,6 +42,11 @@ export const PERMISSIONS: Record<string, [string, string]> = {
   'leave.approve_team': ['Approve, reject and cancel leave of their reporting employees and department', 'leave'],
   'leave.settings': ['Manage leave types, entitlements, holidays and weekly offs', 'leave'],
 
+  // Punching is personal: Super Admin and Management never punch, whatever their role says (see canPunch)
+  'attendance.punch': ['Punch in and out on their own dashboard', 'attendance'],
+  'attendance.view_all': ['View every employee’s attendance', 'attendance'],
+  'attendance.manage': ['Enter and correct attendance (biometric entries, corrections, attendance settings)', 'attendance'],
+
   'masters.bdm': ['Manage BDM Master (add, edit, calling rotation)', 'masters'],
   'masters.categories': ['Manage lead categories and sub-categories', 'masters'],
 
@@ -76,7 +81,10 @@ export const SUPER_ROLES = ['SUPER_ADMIN', 'MANAGEMENT'];
 
 export const isSuperRole = (role: string | undefined | null): boolean => !!role && SUPER_ROLES.includes(role);
 
-const EMPLOYEE = ['dashboard.view', 'quotations.view', 'quotations.create', 'payments.record'];
+const EMPLOYEE = ['dashboard.view', 'quotations.view', 'quotations.create', 'payments.record', 'attendance.punch'];
+
+/** Whether the user punches in and out: a personal permission, never implied by Super Admin or Management */
+export const canPunch = (role: string, permissions: string[]): boolean => !isSuperRole(role) && role !== 'CLIENT' && permissions.includes('attendance.punch');
 
 /** The built-in roles: slug (= users.role), name, description, permissions granted when the role is first created */
 export const SYSTEM_ROLES: [string, string, string, string[]][] = [
@@ -86,21 +94,21 @@ export const SYSTEM_ROLES: [string, string, string, string[]][] = [
     'PROJECT_MANAGER',
     'Project Manager',
     'Projects, team quotations and reports',
-    [...EMPLOYEE, 'quotations.view_all', 'quotations.update', 'artists.assign', 'employees.view', 'reports.view', 'leave.approve_team'],
+    [...EMPLOYEE, 'quotations.view_all', 'quotations.update', 'artists.assign', 'employees.view', 'reports.view', 'leave.approve_team', 'attendance.view_all'],
   ],
   ['SALES', 'Sales (BDM)', 'Sales CRM and their own quotations', [...EMPLOYEE, 'business_report.view_own', 'leads.quality.update']],
   [
     'HR',
     'HR',
     'Employee records, departments, designations and salaries',
-    ['dashboard.view', 'payments.record', 'employees.view', 'employees.manage', 'departments.manage', 'designations.manage', 'leave.approve_all', 'leave.settings'],
+    ['dashboard.view', 'payments.record', 'employees.view', 'employees.manage', 'departments.manage', 'designations.manage', 'leave.approve_all', 'leave.settings', 'attendance.punch', 'attendance.manage'],
   ],
   ['TEAM_MEMBER', 'Team Member', 'Tasks, time tracking and their own quotations', EMPLOYEE],
-  ['DEVELOPER', 'Developer', 'Project tasks and time tracking', []],
-  ['DESIGNER', 'Designer', 'Project tasks and content', []],
-  ['MARKETING', 'Marketing', 'Marketing and content calendar', []],
-  ['ADS_TEAM', 'Ads Team', 'Ad campaigns', []],
-  ['SUPPORT', 'Support', 'Client support', []],
+  ['DEVELOPER', 'Developer', 'Project tasks and time tracking', ['attendance.punch']],
+  ['DESIGNER', 'Designer', 'Project tasks and content', ['attendance.punch']],
+  ['MARKETING', 'Marketing', 'Marketing and content calendar', ['attendance.punch']],
+  ['ADS_TEAM', 'Ads Team', 'Ad campaigns', ['attendance.punch']],
+  ['SUPPORT', 'Support', 'Client support', ['attendance.punch']],
   ['CLIENT', 'Client', 'Client portal', []],
 ];
 

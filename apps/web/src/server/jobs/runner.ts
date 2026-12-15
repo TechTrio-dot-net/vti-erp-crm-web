@@ -6,6 +6,7 @@ import { runDeadlineReminders } from './deadlineReminder';
 import { syncExotelCalls, syncGoogleSheets, syncMetaForms } from './leadSync';
 import { transcribePending } from '../services/recordings';
 import { runScheduledSnapshots } from '../services/businessReport/snapshots';
+import { runAttendanceChecks } from '../services/attendance';
 
 /**
  * Background jobs without a long-running process. Each job has an interval; whoever notices a job is due
@@ -27,6 +28,8 @@ const JOBS: Job[] = [
   { key: 'meta-forms', label: 'Meta lead forms', everySec: 300, run: syncMetaForms },
   { key: 'exotel-calls', label: 'Exotel call status', everySec: 60, run: syncExotelCalls },
   { key: 'call-transcripts', label: 'Call recording transcripts', everySec: 60, run: transcribePending },
+  // Yesterday's missing punch-outs and punch-ins: a reminder to each employee and one summary for HR (once per day)
+  { key: 'attendance-checks', label: 'Attendance checks', everySec: 3600, run: () => runAttendanceChecks() },
   { key: 'deadline-reminders', label: 'Task deadline reminders', everySec: 3600, run: runDeadlineReminders },
   // Finalizes each day's Daily Business Report once its snapshot time (default 23:59) has passed
   { key: 'business-report-snapshot', label: 'Daily Business Report snapshot', everySec: 300, run: () => runScheduledSnapshots() },

@@ -102,7 +102,8 @@ function Roles() {
     setSaving(true);
     setError(null);
     try {
-      const response = await api.post<{ data: Role }>("/admin/roles", { ...newRole, permissions: [] });
+      // Every new role is an employee role that punches in and out until someone unticks it
+      const response = await api.post<{ data: Role }>("/admin/roles", { ...newRole, permissions: ["attendance.punch"] });
       toast.success(`Role “${response.data.name}” created. Now choose its permissions.`);
       setCreating(false);
       setNewRole({ name: "", description: "" });

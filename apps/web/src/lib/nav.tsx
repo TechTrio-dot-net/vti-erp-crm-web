@@ -40,7 +40,8 @@ export const NAV: NavGroup[] = [
   ]},
   // Leave: every staff member applies (always shown); approving and configuring follow Roles & Permissions
   { section: "Attendance", icon: CalendarCheck, standalone: true, items: [
-    { href: "/production/attendance", label: "Attendance", icon: CalendarCheck, roles: [...COORDINATION_ROLES, ...PRODUCTION_SUPER_ROLES, ...PRODUCTION_MONITOR_ROLES, "HR", "VTI_HR"] },
+    // Everyone: their own attendance, plus the team view and HR's entry screen for those allowed (lib/attendance)
+    { href: "/attendance", label: "Attendance", icon: CalendarCheck, always: true },
   ]},
   { section: "Leave", icon: CalendarDays, items: [
     { href: "/leave",          label: "My Leaves",        icon: CalendarDays,      always: true },

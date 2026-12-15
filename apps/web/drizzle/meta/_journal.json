@@ -211,6 +211,20 @@
       "when": 1797313622754,
       "tag": "0029_three_leave_types",
       "breakpoints": true
+    },
+    {
+      "idx": 30,
+      "version": "7",
+      "when": 1797330000000,
+      "tag": "0030_attendance_punch",
+      "breakpoints": true
+    },
+    {
+      "idx": 31,
+      "version": "7",
+      "when": 1797340000000,
+      "tag": "0031_attendance_late_deductions",
+      "breakpoints": true
     }
   ]
 }

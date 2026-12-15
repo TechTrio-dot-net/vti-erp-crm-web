@@ -15,6 +15,7 @@ import { Button } from "@/components/ui/button";
 import { DataTable, ErrorState, LoadingBlock, PageHeader, StatCard } from "@/components/crm/ui";
 import { CreateProjectDialog, STATUS_META, WORKFLOW_STEPS, WorkflowChips, stepIcon, type WorkflowStep } from "@/components/projects/Workflow";
 import { LeaveDashboardWidget } from "@/components/leave/LeaveDashboardWidget";
+import { AttendanceCard } from "@/components/attendance/AttendanceCard";
 
 type Dashboard = {
   totals: {
@@ -59,6 +60,7 @@ export default function CoordinationDashboardPage() {
         <Button variant="outline" onClick={() => router.push("/clients")}><FolderPlus className="size-4" />Clients</Button>
         <Button onClick={() => router.push("/projects")}><FolderKanban className="size-4" />Projects</Button>
       </PageHeader>
+      <AttendanceCard />
       <LeaveDashboardWidget />
 
       <div className="grid grid-cols-2 lg:grid-cols-5 gap-4">

@@ -180,7 +180,7 @@ export async function unpaidLeave(opts: { from: string; to: string; userIds?: st
         AND NOT EXISTS (SELECT 1 FROM leave_holidays h WHERE h.date = g.day::date)
     )
     SELECT d.user_id AS "userId", d.name, d.day::text AS date, a.status,
-      CASE WHEN a.status IN ('PRESENT', 'LEAVE') THEN 0 WHEN a.status = 'HALF_DAY' THEN 0.5 ELSE 1 END AS absent,
+      CASE WHEN a.status IN ('PRESENT', 'LEAVE', 'WEEKLY_OFF', 'HOLIDAY') THEN 0 WHEN a.status = 'HALF_DAY' THEN 0.5 ELSE 1 END AS absent,
       (SELECT coalesce(sum((x->>'weight')::numeric), 0) FROM leave_applications la, jsonb_array_elements(la.leave_days) x
         WHERE la.user_id = d.user_id AND la.status = 'APPROVED' AND x->>'date' = d.day::text) AS covered,
       EXISTS (SELECT 1 FROM bdm_leaves l WHERE l.user_id = d.user_id AND d.day BETWEEN l.from_date AND l.to_date) AS register,
@@ -346,6 +346,21 @@ async function adjustUsed(tx: Tx, userId: string, leaveTypeId: string, days: Lea
         set: { used: sql`GREATEST(0, ${leaveBalances.used} + ${delta})`, updatedAt: new Date() },
       });
   }
+}
+
+/**
+ * Takes `days` off an employee's leave of one type for `year` (a late-arrival deduction HR approved): they count
+ * as used, like an approved leave
+ */
+export async function deductLeaveDays(tx: Tx, userId: string, leaveTypeId: string, year: number, days: number) {
+  const delta = round1(days);
+  await tx
+    .insert(leaveBalances)
+    .values({ userId, leaveTypeId, year, used: Math.max(0, delta) })
+    .onConflictDoUpdate({
+      target: [leaveBalances.userId, leaveBalances.leaveTypeId, leaveBalances.year],
+      set: { used: sql`GREATEST(0, ${leaveBalances.used} + ${delta})`, updatedAt: new Date() },
+    });
 }
 
 // ─── Applying ─────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -595,7 +610,7 @@ async function markAttendance(tx: Tx, app: AppRow, typeName: string, actorId: st
 async function restoreAttendance(tx: Tx, appId: string) {
   const rows = await tx.select().from(attendance).where(eq(attendance.leaveApplicationId, appId)).for('update');
   for (const row of rows) {
-    if (row.preLeaveStatus === null && !row.checkInAt) {
+    if (row.preLeaveStatus === null && !row.checkInAt && !row.checkOutAt) {
       await tx.delete(attendance).where(eq(attendance.id, row.id));
     } else {
       await tx

@@ -27,8 +27,8 @@ describe('Sidebar menu permissions', () => {
     const held = ['quotations.view', navSlug('/crm/leads'), navSlug('/tasks')];
     const can = (p: string | string[]) => [p].flat().some((s) => held.includes(s));
     expect(hasMenuSettings('HR', held)).toBe(true);
-    // …plus everyone's own leave page and task board
-    expect(hrefs(visibleGroups('HR', can, true))).toEqual(['/leave', '/quotations', '/crm/leads', '/tasks', '/my-tasks']);
+    // …plus everyone's own attendance, leave page and task board
+    expect(hrefs(visibleGroups('HR', can, true))).toEqual(['/attendance', '/leave', '/quotations', '/crm/leads', '/tasks', '/my-tasks']);
   });
 
   it('keeps the built-in menu until then, and pre-ticks it', () => {
@@ -54,9 +54,9 @@ describe('Sidebar menu permissions', () => {
     expect(groups.find((g) => g.section === 'Overview')!.items.map((i) => i.label)).toEqual(['Dashboard', 'AI Assistant', 'Reports', 'Search', 'Notifications']);
     const attendance = groups.find((g) => g.section === 'Attendance')!;
     expect(attendance.standalone).toBe(true);
-    expect(attendance.items.map((i) => i.href)).toEqual(['/production/attendance']);
+    expect(attendance.items.map((i) => i.href)).toEqual(['/attendance']);
     // Everything else stays reachable
-    for (const on of ['/production', '/production/attendance', '/production/tasks/1', '/tasks', '/reports', '/admin', '/advertising']) expect(isPathEnabled(on), on).toBe(true);
+    for (const on of ['/production', '/attendance', '/production/tasks/1', '/tasks', '/reports', '/admin', '/advertising']) expect(isPathEnabled(on), on).toBe(true);
     // Production staff keep their task dashboard
     expect(hrefs(visibleGroups('VIDEO_EDITOR', all, false))).toContain('/production');
     // Pre-ticks still include the switched-off pages, so turning one back on restores it as it was

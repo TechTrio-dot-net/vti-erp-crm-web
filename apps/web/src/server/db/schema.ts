@@ -503,7 +503,10 @@ export const taskSubmissions = pgTable(
   (t) => [uniqueIndex().on(t.taskId, t.version), index().on(t.projectId, t.submittedAt), index().on(t.reviewStatus)]
 );
 
-export type AttendanceStatus = 'PRESENT' | 'ABSENT' | 'LEAVE' | 'HALF_DAY';
+/** The day's recorded status. Late arrival, early departure, missing punches and overtime are worked out from the times */
+export type AttendanceStatus = 'PRESENT' | 'ABSENT' | 'LEAVE' | 'HALF_DAY' | 'WEEKLY_OFF' | 'HOLIDAY';
+/** Where a punch time came from: the employee's own punch, HR typing it from the biometric machine, or a correction */
+export type AttendanceSource = 'SELF' | 'BIOMETRIC_HR' | 'CORRECTION';
 
 /**
  * Daily attendance of an employee: check-in / check-out by the employee, or a status marked by an admin (leave,
@@ -525,9 +528,60 @@ export const attendance = pgTable(
     leaveApplicationId: uuid().references((): AnyPgColumn => leaveApplications.id, { onDelete: 'set null' }),
     /** The status the day had before the leave set it; null when the leave created the row. Restored on cancellation */
     preLeaveStatus: text().$type<AttendanceStatus>(),
+    /** Break time taken off the working hours */
+    breakMinutes: integer().notNull().default(0),
+    checkInSource: text().$type<AttendanceSource>(),
+    checkOutSource: text().$type<AttendanceSource>(),
+    /** Who last changed the record (the employee for their own punches) */
+    updatedBy: uuid().references(() => users.id, { onDelete: 'set null' }),
     ...timestamps,
   },
   (t) => [uniqueIndex().on(t.userId, t.date), index().on(t.date)]
+);
+
+export type AttendanceChangeAction = 'PUNCH_IN' | 'PUNCH_OUT' | 'HR_ENTRY' | 'HR_CORRECTION';
+export type AttendanceSnapshot = { checkInAt: string | null; checkOutAt: string | null; breakMinutes: number; status: string | null; note: string | null };
+
+/** Every change to a day's attendance: the employee's punches and each HR entry or correction, with before and after */
+export const attendanceChanges = pgTable(
+  'attendance_changes',
+  {
+    id: id(),
+    attendanceId: uuid().references(() => attendance.id, { onDelete: 'set null' }),
+    userId: uuid().notNull().references(() => users.id, { onDelete: 'cascade' }),
+    date: date({ mode: 'string' }).notNull(),
+    changedBy: uuid().references(() => users.id, { onDelete: 'set null' }),
+    action: text().$type<AttendanceChangeAction>().notNull(),
+    source: text().$type<AttendanceSource>(),
+    reason: text(),
+    before: jsonb().$type<AttendanceSnapshot>(),
+    after: jsonb().$type<AttendanceSnapshot>(),
+    createdAt: ts().notNull().defaultNow(),
+  },
+  (t) => [index().on(t.userId, t.date), index().on(t.createdAt)]
+);
+
+/**
+ * A late-arrival deduction HR decided: approved (the days came off the leave balance of `leaveTypeId`) or waived.
+ * What is still due for a month is the deduction the punches add up to, less these rows.
+ */
+export const attendanceLateDeductions = pgTable(
+  'attendance_late_deductions',
+  {
+    id: id(),
+    userId: uuid().notNull().references(() => users.id, { onDelete: 'cascade' }),
+    /** YYYY-MM */
+    month: text().notNull(),
+    /** Late arrivals in the month when HR decided */
+    lateCount: integer().notNull(),
+    days: numeric({ precision: 4, scale: 1, mode: 'number' }).notNull(),
+    status: text().$type<'APPROVED' | 'WAIVED'>().notNull(),
+    leaveTypeId: uuid().references(() => leaveTypes.id, { onDelete: 'set null' }),
+    remarks: text(),
+    decidedBy: uuid().references(() => users.id, { onDelete: 'set null' }),
+    createdAt: ts().notNull().defaultNow(),
+  },
+  (t) => [index().on(t.userId, t.month), index().on(t.month)]
 );
 
 /**
