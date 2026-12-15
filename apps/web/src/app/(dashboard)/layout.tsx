@@ -7,6 +7,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useAuthStore } from "@/store/auth";
 import { BrandMark } from "@/components/BrandLogo";
 import { CRM_ROLES } from "@/lib/crm";
+import { homePath } from "@/lib/permissions";
 import { hasMenuSettings, visibleGroups, type Permission } from "@/lib/nav";
 import { api } from "@/lib/api";
 import { useRealtime, type LiveNotification } from "@/lib/realtime";
@@ -17,6 +18,8 @@ import { LeadDrawer } from "@/components/crm/LeadDrawer";
 import { AddInquiryDialog } from "@/components/crm/AddInquiryDialog";
 import { ReorderReminderDialog } from "@/components/crm/ReorderReminderDialog";
 import { LeavePopups } from "@/components/leave/LeavePopups";
+import { ModuleOff } from "@/components/ModuleOff";
+import { disabledModuleFor } from "@/lib/modules";
 import { Button } from "@/components/ui/button";
 import { Bell, ChevronDown, FileSignature, KeyRound, LogOut, Menu, Table2, X } from "lucide-react";
 
@@ -73,7 +76,22 @@ function Sidebar({ role, can, menuSettings, pathname, unreadCount, onSignOut, on
 
   return (
     <nav className="flex-1 px-3 py-3 space-y-1 overflow-y-auto">
-      {groups.map(({ section, icon: GroupIcon, items }) => {
+      {groups.map(({ section, icon: GroupIcon, items, standalone }) => {
+        if (standalone) {
+          return (
+            <div key={section} className="py-1 space-y-0.5">
+              {items.map((item) => {
+                const Icon = item.icon ?? GroupIcon;
+                return (
+                  <Link key={item.href} href={item.href} onClick={onClose} className={`sidebar-item ${isActive(pathname, item.href) ? "active" : ""}`}>
+                    <Icon className="size-4 shrink-0" />
+                    <span className="truncate">{item.label}</span>
+                  </Link>
+                );
+              })}
+            </div>
+          );
+        }
         const open = openGroups.has(section);
         const hasActive = items.some((i) => isActive(pathname, i.href));
         return (
@@ -185,6 +203,9 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
   const menuSettings = hasMenuSettings(user.role, me.user?.permissions);
   // Everywhere except the form itself
   const showCreateQuotation = me.can("quotations.create") && !pathname.startsWith("/quotations/new");
+  // A page whose module is switched off in lib/modules.ts shows a notice instead, even when its URL is typed in
+  const offModule = disabledModuleFor(pathname);
+  const homeHref = homePath(user.role);
 
   const brand = (
     <div className="px-5 pt-5 pb-4" style={{ borderBottom: "1px solid var(--sb-border)" }}>
@@ -282,7 +303,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
         )}
 
         <main className="flex-1 overflow-y-auto print:overflow-visible">
-          <div className="p-4 md:p-6 max-w-[1600px] print:p-0 print:max-w-none">{children}</div>
+          <div className="p-4 md:p-6 max-w-[1600px] print:p-0 print:max-w-none">{offModule ? <ModuleOff name={offModule.label} home={homeHref} /> : children}</div>
         </main>
       </div>
 

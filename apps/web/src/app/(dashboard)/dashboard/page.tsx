@@ -4,6 +4,7 @@ import { useState } from "react";
 import Link from "next/link";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "@/lib/api";
+import { isPathEnabled } from "@/lib/modules";
 import { useAuthStore } from "@/store/auth";
 import { notificationHref, useOpenNotification } from "@/lib/notifications";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -468,7 +469,7 @@ function AdminDashboard() {
           <CardHeader className="pb-3 pt-5 px-5">
             <div className="flex items-center justify-between">
               <CardTitle className="text-[15px] font-semibold">Team Workload</CardTitle>
-              <Link href="/team" className="text-xs text-muted-foreground hover:text-foreground flex items-center gap-1">View all <ArrowRight className="size-3" /></Link>
+              {isPathEnabled("/team") && <Link href="/team" className="text-xs text-muted-foreground hover:text-foreground flex items-center gap-1">View all <ArrowRight className="size-3" /></Link>}
             </div>
           </CardHeader>
           <CardContent className="px-5 pb-5">

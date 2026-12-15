@@ -109,7 +109,7 @@ export default function ProjectTaskBoardPage() {
 
   const drop = (card: BoardCard, stage: string) => {
     if (!card.allowedStages.includes(stage)) {
-      toast.error(card.kind === "task" ? "Manual tasks use To-Do, Client Approval, Changes and Completed" : `${PROJECT_BOARD_STAGE_LABELS[stage]} is not a stage of this project`);
+      toast.error(`${PROJECT_BOARD_STAGE_LABELS[stage]} is not a stage of this project`);
       return;
     }
     if (card.kind === "group") {

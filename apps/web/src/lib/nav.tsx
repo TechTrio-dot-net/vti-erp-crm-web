@@ -2,6 +2,7 @@ import { canAccessNav } from "./permissions";
 import { COORDINATION_ROLES, CRM_ADMIN_ROLES, CRM_ROLES, HR_ROLES } from "./crm";
 import { PRODUCTION_MONITOR_ROLES, PRODUCTION_ROLES, PRODUCTION_SUPER_ROLES } from "./production";
 import { isNavSlug, navSlug } from "./navPages";
+import { isPathEnabled } from "./modules";
 import {
   LayoutDashboard, BarChart3, Users, Bell, Target, Building2,
   FolderKanban, CheckSquare, Clock, Calendar, TrendingUp,
@@ -13,7 +14,8 @@ import {
 export type Permission = string | string[];
 /** `always`: every staff member sees it, whatever their role's menu settings (their own task board) */
 export type NavItem = { href: string; label: string; icon?: React.ComponentType<{ className?: string }>; roles?: string[]; permission?: Permission; always?: boolean };
-export type NavGroup = { section: string; icon: React.ComponentType<{ className?: string }>; roles?: string[]; items: NavItem[] };
+/** `standalone`: a single page shown as its own menu entry, without a section heading */
+export type NavGroup = { section: string; icon: React.ComponentType<{ className?: string }>; roles?: string[]; standalone?: boolean; items: NavItem[] };
 
 /** Coordination sees only some CRM pages, all under CRM; the rest stay with the CRM roles */
 const CRM_AND_COORDINATION = [...CRM_ROLES, ...COORDINATION_ROLES];
@@ -37,6 +39,9 @@ export const NAV: NavGroup[] = [
     { href: "/notifications", label: "Notifications", icon: Bell },
   ]},
   // Leave: every staff member applies (always shown); approving and configuring follow Roles & Permissions
+  { section: "Attendance", icon: CalendarCheck, standalone: true, items: [
+    { href: "/production/attendance", label: "Attendance", icon: CalendarCheck, roles: [...COORDINATION_ROLES, ...PRODUCTION_SUPER_ROLES, ...PRODUCTION_MONITOR_ROLES, "HR", "VTI_HR"] },
+  ]},
   { section: "Leave", icon: CalendarDays, items: [
     { href: "/leave",          label: "My Leaves",        icon: CalendarDays,      always: true },
     { href: "/leave/manage",   label: "Leave Management", icon: CalendarRange,     permission: ["leave.approve_all", "leave.approve_team"] },
@@ -44,10 +49,9 @@ export const NAV: NavGroup[] = [
   ]},
   // Production workflow: employees' own tasks, coordination's control room, admins' overview and attendance
   { section: "Production", icon: Clapperboard, items: [
-    { href: "/production",            label: "My Tasks",            icon: ListTodo,      roles: [...PRODUCTION_ROLES] },
+    // Switched off in lib/modules.ts for now; the section disappears while it has nothing to show
     { href: "/production/manage",     label: "Production Control",  icon: Clapperboard,  roles: [...COORDINATION_ROLES, ...PRODUCTION_SUPER_ROLES] },
     { href: "/production/admin",      label: "Production Overview", icon: BarChart3,     roles: [...COORDINATION_ROLES, ...PRODUCTION_SUPER_ROLES, ...PRODUCTION_MONITOR_ROLES] },
-    { href: "/production/attendance", label: "Attendance",          icon: CalendarCheck, roles: [...COORDINATION_ROLES, ...PRODUCTION_SUPER_ROLES, ...PRODUCTION_MONITOR_ROLES, "HR", "VTI_HR"] },
   ]},
   { section: "Quotations", icon: FileSignature, items: [
     { href: "/quotation-dashboard", label: "Quotation Dashboard", icon: PieChart,      permission: "dashboard.view" },
@@ -107,6 +111,7 @@ export const NAV: NavGroup[] = [
     { href: "/clients", label: "Clients",       icon: Building2 },
   ]},
   { section: "Product", icon: FolderKanban, items: [
+    { href: "/production",    label: "My Tasks",      icon: ListTodo, roles: [...PRODUCTION_ROLES] },
     { href: "/projects",      label: "Projects",      icon: FolderKanban },
     { href: "/tasks",         label: "Project Task Board", icon: CheckSquare },
     { href: "/my-tasks",      label: "My Task Board", icon: StickyNote, always: true },
@@ -156,7 +161,8 @@ function legacyVisible(i: NavItem, g: NavGroup, role: string, can: (permission: 
   return g.roles ? true : canAccessNav(i.href, role);
 }
 
-export function visibleGroups(role: string, can: (permission: Permission) => boolean, menuSettings: boolean): NavGroup[] {
+/** The menu a role is entitled to, switched-off modules included */
+function entitledGroups(role: string, can: (permission: Permission) => boolean, menuSettings: boolean): NavGroup[] {
   return NAV.map((g) => ({
     ...g,
     // With menu settings every item shows exactly as ticked: its own permission, or else its menu permission
@@ -166,12 +172,20 @@ export function visibleGroups(role: string, can: (permission: Permission) => boo
   })).filter((g) => g.items.length > 0);
 }
 
+/** The sidebar: what the role is entitled to, less the modules switched off in lib/modules.ts; empty sections drop out */
+export function visibleGroups(role: string, can: (permission: Permission) => boolean, menuSettings: boolean): NavGroup[] {
+  return entitledGroups(role, can, menuSettings)
+    .map((g) => ({ ...g, items: g.items.filter((i) => isPathEnabled(i.href)) }))
+    .filter((g) => g.items.length > 0);
+}
+
 /**
  * The menu permissions a role effectively holds before any have been saved for it: the pages the
  * built-in rules show it. Roles & Permissions pre-ticks these so saving keeps the menu as it was.
  */
 export function defaultMenuPermissions(role: string, permissions: string[]): string[] {
   const can = (p: Permission) => (Array.isArray(p) ? p : [p]).some((slug) => permissions.includes(slug));
-  const slugs = visibleGroups(role, can, false).flatMap((g) => g.items.filter((i) => !i.permission && !i.always).map((i) => navSlug(i.href)));
+  // Switched-off pages stay ticked, so a role keeps them when the module is turned back on
+  const slugs = entitledGroups(role, can, false).flatMap((g) => g.items.filter((i) => !i.permission && !i.always).map((i) => navSlug(i.href)));
   return Array.from(new Set(slugs));
 }

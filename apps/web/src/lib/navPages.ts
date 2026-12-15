@@ -17,10 +17,11 @@ export const NAV_PAGES: [string, string, string][] = [
   ["/search", "Search", "Overview"],
   ["/notifications", "Notifications", "Overview"],
 
-  ["/production", "My Tasks", "Production"],
+  ["/production/attendance", "Attendance", "Attendance"],
+
+  ["/production", "My Tasks", "Product"],
   ["/production/manage", "Production Control", "Production"],
   ["/production/admin", "Production Overview", "Production"],
-  ["/production/attendance", "Attendance", "Production"],
 
   ["/crm", "CRM Dashboard", "CRM"],
   ["/crm/leads", "My Leads", "CRM"],

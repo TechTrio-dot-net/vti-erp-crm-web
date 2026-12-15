@@ -6,6 +6,7 @@ import { AlertTriangle, CalendarDays, CheckCircle2, Eye, Hourglass, ListTodo, Pl
 import { api } from "@/lib/api";
 import { useAuthStore } from "@/store/auth";
 import { canMonitorProduction } from "@/lib/production";
+import { isPathEnabled } from "@/lib/modules";
 import { STEP_LABELS } from "@/lib/projectWorkflow";
 import { ErrorState, LoadingBlock, PageHeader, StatCard } from "@/components/crm/ui";
 import { Button } from "@/components/ui/button";
@@ -47,7 +48,7 @@ export default function MyProductionPage() {
     <div className="page space-y-6">
       <PageHeader title="My Production" subtitle={`${d.roleLabel} · your assigned tasks, time and attendance`}>
         <Button variant="outline" onClick={toBoard}>Open Tasks board</Button>
-        {canMonitorProduction(role) && <Button variant="outline" onClick={() => router.push("/production/manage")}>Production control</Button>}
+        {canMonitorProduction(role) && isPathEnabled("/production/manage") && <Button variant="outline" onClick={() => router.push("/production/manage")}>Production control</Button>}
       </PageHeader>
       <LeaveDashboardWidget />
 

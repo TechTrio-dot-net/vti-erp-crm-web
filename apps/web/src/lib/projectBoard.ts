@@ -34,6 +34,9 @@ export const STAGE_STEPS: Record<string, string[]> = {
 /** Columns every card can use: website, design, marketing and manual work skip Script, Shoot and Edit */
 export const GENERAL_STAGES: ProjectBoardStageKey[] = ["TO_DO", "CLIENT_APPROVAL", "CHANGES", "COMPLETED"];
 
+/** Columns a manual task (one assigned by hand, not a project deliverable) can be in: all of them */
+export const MANUAL_TASK_STAGES: ProjectBoardStageKey[] = PROJECT_BOARD_STAGES.map((s) => s.key);
+
 /** The columns a deliverable of a project with these workflow steps may be in, in board order */
 export function stagesForSteps(stepKeys: string[]): ProjectBoardStageKey[] {
   return PROJECT_BOARD_STAGES.map((s) => s.key).filter(

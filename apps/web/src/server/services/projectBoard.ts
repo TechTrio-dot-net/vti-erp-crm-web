@@ -24,7 +24,7 @@ import { notifyUsers } from './activityService';
 import { PRODUCTION_ROLE_LABELS, rolesForStep } from '../../lib/production';
 import { STEP_LABELS, orderSteps } from '../../lib/projectWorkflow';
 import {
-  GENERAL_STAGES,
+  MANUAL_TASK_STAGES,
   PROJECT_BOARD_STAGES,
   PROJECT_BOARD_STAGE_LABELS,
   STAGE_STEPS,
@@ -476,7 +476,7 @@ export async function getBoard(actor: Actor, options: { completed?: 'recent' | '
       projectName: t.projectName,
       serviceName: t.serviceName,
       pendingReason: t.status !== 'COMPLETED' ? t.pendingReason : null,
-      allowedStages: GENERAL_STAGES,
+      allowedStages: MANUAL_TASK_STAGES,
     });
   }
 
@@ -987,7 +987,6 @@ export async function startDeliverables(actor: Actor, projectId: string, body: {
 export async function moveTask(actor: Actor, taskId: string, body: { stage?: unknown; fromStage?: unknown; note?: unknown }) {
   requireMover(actor);
   const stage = parseStage(body.stage);
-  if (!GENERAL_STAGES.includes(stage)) throw new HttpError(400, 'A manual task uses To-Do, Client Approval, Changes or Completed');
   const note = parseNote(body.note);
   const result = await db.transaction(async (tx) => {
     const [t] = await tx

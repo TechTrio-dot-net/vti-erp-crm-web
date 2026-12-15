@@ -134,8 +134,10 @@ describe('Project Task Board: deliverables, manual tasks and role visibility', (
     expect(mine.tasks.map((t: { id: string }) => t.id)).toEqual([task.id]);
     expect(await db.select().from(tasks).where(sql`${tasks.workflowStep} IS NULL`)).toHaveLength(1);
 
-    // Only the general columns, and only coordination moves it; completing it does not move the card
-    await as(coordinator).patch(`/api/project-board/tasks/${task.id}/stage`).send({ stage: 'SCRIPT' }).expect(400);
+    // Any column, but only coordination moves it; completing it does not move the card
+    expect(card.allowedStages).toEqual(['TO_DO', 'SCRIPT', 'SHOOT', 'EDIT', 'CLIENT_APPROVAL', 'CHANGES', 'COMPLETED']);
+    for (const stage of ['SCRIPT', 'SHOOT', 'EDIT']) await as(coordinator).patch(`/api/project-board/tasks/${task.id}/stage`).send({ stage }).expect(200);
+    await as(coordinator).patch(`/api/project-board/tasks/${task.id}/stage`).send({ stage: 'NOWHERE' }).expect(400);
     await as(writer).patch(`/api/project-board/tasks/${task.id}/stage`).send({ stage: 'CLIENT_APPROVAL' }).expect(403);
     await as(coordinator).patch(`/api/project-board/tasks/${task.id}/stage`).send({ stage: 'CLIENT_APPROVAL' }).expect(200);
     await as(writer).post(`/api/employee-tasks/${task.id}/complete`).expect(200);
