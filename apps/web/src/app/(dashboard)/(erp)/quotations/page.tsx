@@ -4,7 +4,7 @@ import { Suspense, useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import type { Option, Paginated, Quotation, QuotationStatus } from "@/lib/erp/types";
-import { withQuery } from "@/lib/erp/api";
+import { withQuery, rememberQuotationsList } from "@/lib/erp/api";
 import { useApi } from "@/lib/erp/use-api";
 import { useAuth } from "@/lib/erp/auth-context";
 import { formatDate, formatMoney } from "@/lib/erp/format";
@@ -95,15 +95,16 @@ function QuotationList() {
   const to = params.get("to") ?? "";
   const search = params.get("search") ?? "";
 
+  // Any change of filter returns to the first page (the page is left out of the URL).
   const setFilters = (changes: Partial<Record<"status" | "from" | "to" | "search", string>>) => {
     router.replace(withQuery("/quotations", { status, from, to, search, ...changes }), { scroll: false });
   };
 
-  // Any change of filter returns to the first page.
-  const filterKey = [status, from, to, search].join("|");
-  const [paging, setPaging] = useState({ filterKey, page: 1 });
-  const page = paging.filterKey === filterKey ? paging.page : 1;
-  const setPage = (next: number) => setPaging({ filterKey, page: next });
+  // The page is in the URL too, so opening a quotation and coming back keeps it.
+  const page = Math.max(1, Math.floor(Number(params.get("page"))) || 1);
+  const listUrl = withQuery("/quotations", { status, from, to, search, page: page > 1 ? page : "" });
+  const setPage = (next: number) => router.replace(withQuery("/quotations", { status, from, to, search, page: next > 1 ? next : "" }), { scroll: false });
+  useEffect(() => rememberQuotationsList(listUrl), [listUrl]);
 
   // The search box types ahead of the URL, which only updates once typing pauses.
   const [searchInput, setSearchInput] = useState(search);
@@ -132,6 +133,11 @@ function QuotationList() {
   }, [searchInput, search, status, from, to, router]);
 
   const { data, error, loading } = useApi<Paginated<Quotation>>(withQuery("/quotations", { page, status, from, to, search }));
+  // A remembered page past the end (quotations were deleted meanwhile) moves to the last page.
+  const lastPage = data?.meta.last_page;
+  useEffect(() => {
+    if (lastPage && page > lastPage) router.replace(withQuery("/quotations", { status, from, to, search, page: lastPage > 1 ? lastPage : "" }), { scroll: false });
+  }, [lastPage, page, status, from, to, search, router]);
 
   // A combination with no named view (from a hand-edited link) still shows in the dropdown.
   const statusOptions = [...STATUS_PRESETS, ...STATUS_OPTIONS];

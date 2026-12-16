@@ -61,6 +61,10 @@ function parseItems(input: Input): QuotationItemInput[] {
       duration_minutes: null,
       quantity: 0,
       custom_price: null,
+      // Free text, checked and trimmed by the pricing engine
+      language_name: typeof line.raw('language_name') === 'string' ? (line.raw('language_name') as string) : null,
+      source_language_name: typeof line.raw('source_language_name') === 'string' ? (line.raw('source_language_name') as string) : null,
+      kind: line.raw('kind') === 'translation' ? 'translation' : null,
     };
     // A saved per-unit line (e.g. Website) comes back with 0 minutes; that means "no duration", and the
     // pricing engine still insists on one wherever the service needs it

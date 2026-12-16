@@ -104,8 +104,8 @@ export function parseTargetInput(body: Record<string, unknown>): TargetInput {
 /** Assigns (or changes) the target of each BDM for each period. Returns what was created, changed and left alone. */
 export async function saveTargets(input: TargetInput, actor: { id: string; name: string }) {
   const { rows: valid } = await db.execute<{ id: string; name: string }>(sql`
-    SELECT id, name FROM users WHERE id = ANY(${`{${input.userIds.join(',')}}`}::uuid[]) AND is_active AND role <> 'CLIENT'`);
-  if (valid.length !== input.userIds.length) throw ValidationError.of({ user_ids: 'One of the selected people is not an active employee.' });
+    SELECT id, name FROM users WHERE id = ANY(${`{${input.userIds.join(',')}}`}::uuid[]) AND is_active AND role = 'SALES'`);
+  if (valid.length !== input.userIds.length) throw ValidationError.of({ user_ids: 'Targets can be given to active BDMs only.' });
   const names = new Map(valid.map((u) => [u.id, u.name]));
 
   const starts: string[] = [];

@@ -33,6 +33,11 @@ export interface QuotationItemInput {
   quantity: number;
   /** A rate replacing the base price, in the rule's unit */
   custom_price?: string | number | null;
+  /** A language typed in by hand when it isn't in the list (used when language_id is empty) */
+  language_name?: string | null;
+  source_language_name?: string | null;
+  /** 'translation': a dubbing translation charge, priced by hand per unit */
+  kind?: 'translation' | null;
 }
 
 /** One line once priced — stored on the quotation and returned to the client */
@@ -176,6 +181,15 @@ async function one<T>(rows: Promise<T[]>): Promise<T | null> {
   return (await rows)[0] ?? null;
 }
 
+/** A language typed in by hand: trimmed, single-spaced, up to 60 characters; null when blank */
+function typedLanguage(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const name = raw.trim().replace(/\s+/g, ' ');
+  return name ? name.slice(0, 60) : null;
+}
+
+const LANGUAGE_NAME_FIELD = { language_id: 'language_name', source_language_id: 'source_language_name' } as const;
+
 async function priceLine(item: QuotationItemInput, index: number, day: string): Promise<PricedLine> {
   const key = (field: string) => `items.${index}.${field}`;
   const errors: Record<string, string> = {};
@@ -186,12 +200,15 @@ async function priceLine(item: QuotationItemInput, index: number, day: string): 
   }
 
   const fields = quotationFields(service);
+  if (item.kind === 'translation') return priceTranslation(item, service, fields, key);
   // Where the service reserves the artist choice, the line may arrive without one and prices at the
   // service's standard rate until it is assigned
   const optional: string[] = restrictsArtistSelection(service) ? ['artist_id'] : [];
 
   for (const field of fields) {
     if (optional.includes(field)) continue;
+    // A language not in the list may be typed in instead
+    if ((field === 'language_id' || field === 'source_language_id') && !item[field] && typedLanguage(item[LANGUAGE_NAME_FIELD[field]])) continue;
     if (!item[field]) errors[key(field)] = `Please select a ${FIELD_LABELS[field]} for ${service.name}.`;
   }
   if (Object.keys(errors).length) throw ValidationError.of(errors);
@@ -219,6 +236,11 @@ async function priceLine(item: QuotationItemInput, index: number, day: string): 
     one(db.select({ id: languages.id, name: languages.name }).from(languages).where(and(eq(languages.id, id), eq(languages.active, true))).limit(1));
   const language = selected.language_id ? await activeLanguage(selected.language_id) : null;
   const sourceLanguage = selected.source_language_id ? await activeLanguage(selected.source_language_id) : null;
+  // Typed-in languages describe the line only: the rule is chosen as for "any language"
+  const typedName = fields.includes('language_id') && !selected.language_id ? typedLanguage(item.language_name) : null;
+  const typedSourceName = fields.includes('source_language_id') && !selected.source_language_id ? typedLanguage(item.source_language_name) : null;
+  const languageLabel = language ? { id: language.id, name: language.name } : typedName ? { id: null, name: typedName } : null;
+  const sourceLanguageLabel = sourceLanguage ? { id: sourceLanguage.id, name: sourceLanguage.name } : typedSourceName ? { id: null, name: typedSourceName } : null;
   const videoType = selected.video_type_id
     ? await one(db.select().from(videoTypes).where(and(eq(videoTypes.id, selected.video_type_id), eq(videoTypes.active, true))).limit(1))
     : null;
@@ -226,7 +248,7 @@ async function priceLine(item: QuotationItemInput, index: number, day: string): 
   if (selected.artist_id && !artist) errors[key('artist_id')] = `The selected artist is not available for ${service.name}.`;
   if (selected.language_id && !language) errors[key('language_id')] = 'The selected language is not available.';
   if (selected.source_language_id && !sourceLanguage) errors[key('source_language_id')] = 'The selected source language is not available.';
-  if (language && sourceLanguage && language.id === sourceLanguage.id) {
+  if (languageLabel && sourceLanguageLabel && languageLabel.name.toLowerCase() === sourceLanguageLabel.name.toLowerCase()) {
     errors[key('language_id')] = 'The dubbing language must differ from the source language.';
   }
   if (selected.video_type_id && !videoType) errors[key('video_type_id')] = 'The selected video type is not available.';
@@ -309,8 +331,8 @@ async function priceLine(item: QuotationItemInput, index: number, day: string): 
   const snapshot: LineSnapshot = {
     service: { id: service.id, name: service.name, slug: service.slug },
     artist: artist ? { id: artist.id, code: artist.code, name: artist.name } : null,
-    language: language ? { id: language.id, name: language.name } : null,
-    source_language: sourceLanguage ? { id: sourceLanguage.id, name: sourceLanguage.name } : null,
+    language: languageLabel,
+    source_language: sourceLanguageLabel,
     video_type: videoType ? { id: videoType.id, name: videoType.name } : null,
     performer: performer ? { id: performer.id, code: performer.code, name: performer.name } : null,
     duration_label: durationLabel,
@@ -332,6 +354,66 @@ async function priceLine(item: QuotationItemInput, index: number, day: string): 
     custom_price: customPrice ? money(customPrice) : null,
     line_total: money(lineTotal),
     pricing_rule_id: rule?.id ?? null,
+    description: describeLine(snapshot, quantity),
+    snapshot,
+  };
+}
+
+/**
+ * A translation charge for a dubbing line: no rule, no duration; the entered amount × quantity.
+ * Languages are optional and only describe the line.
+ */
+async function priceTranslation(
+  item: QuotationItemInput,
+  service: typeof services.$inferSelect,
+  fields: ReturnType<typeof quotationFields>,
+  key: (field: string) => string
+): Promise<PricedLine> {
+  const errors: Record<string, string> = {};
+  if (!fields.includes('source_language_id')) errors[key('kind')] = `Translation charges can be added to dubbing only, not ${service.name}.`;
+  const price = positiveMoney(item.custom_price);
+  if (price === null) errors[key('custom_price')] = 'Please enter the translation charges (more than zero).';
+  const quantity = Number(item.quantity ?? 1);
+  if (!Number.isInteger(quantity) || quantity < 1) errors[key('quantity')] = 'Quantity must be at least 1.';
+
+  const label = async (id: string | null | undefined, typed: unknown) => {
+    if (id && isUuid(id)) {
+      const row = await one(db.select({ id: languages.id, name: languages.name }).from(languages).where(eq(languages.id, id)).limit(1));
+      if (row) return { id: row.id, name: row.name };
+    }
+    const name = typedLanguage(typed);
+    return name ? { id: null, name } : null;
+  };
+  const language = await label(item.language_id, item.language_name);
+  const sourceLanguage = await label(item.source_language_id, item.source_language_name);
+  if (Object.keys(errors).length) throw ValidationError.of(errors);
+
+  const snapshot: LineSnapshot = {
+    service: { id: service.id, name: service.name, slug: service.slug },
+    artist: null,
+    language,
+    source_language: sourceLanguage,
+    video_type: null,
+    performer: null,
+    duration_label: '',
+    kind: 'translation',
+  };
+  return {
+    service_id: service.id,
+    artist_id: null,
+    language_id: language?.id ?? null,
+    source_language_id: sourceLanguage?.id ?? null,
+    video_type_id: null,
+    performer_id: null,
+    duration_id: null,
+    duration_minutes: money(new Decimal(0)),
+    quantity,
+    unit: 'per_unit',
+    unit_price: money(price!),
+    base_price: null,
+    custom_price: money(price!),
+    line_total: money(price!.times(quantity)),
+    pricing_rule_id: null,
     description: describeLine(snapshot, quantity),
     snapshot,
   };
@@ -372,7 +454,8 @@ async function resolveDuration(
 export function describeLine(snapshot: LineSnapshot, quantity: number): string {
   const languagesText =
     snapshot.source_language && snapshot.language ? `${snapshot.source_language.name} → ${snapshot.language.name}` : snapshot.language?.name;
-  return [snapshot.service.name, snapshot.artist?.code, snapshot.video_type?.name, snapshot.performer?.code, languagesText, snapshot.duration_label, `Qty ${quantity}`]
+  const title = snapshot.kind === 'translation' ? `${snapshot.service.name} – Translation` : snapshot.service.name;
+  return [title, snapshot.artist?.code, snapshot.video_type?.name, snapshot.performer?.code, languagesText, snapshot.duration_label, `Qty ${quantity}`]
     .filter(Boolean)
     .join(' · ');
 }

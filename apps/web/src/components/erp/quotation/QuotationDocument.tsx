@@ -30,6 +30,11 @@ function paragraphs(text: string | null): string[] {
 }
 
 /** "Voice Over & Dubbing" — the services on a quotation, used when no subject is entered. */
+/** The name a line is shown under: the service, or "Dubbing – Translation" for a translation charge. */
+export function lineTitle(s: Pick<PricedLine["snapshot"], "service" | "kind">): string {
+  return s.kind === "translation" ? `${s.service.name} – Translation` : s.service.name;
+}
+
 export function servicesSubject(lines: Pick<PricedLine, "snapshot">[]): string {
   const names = [...new Set(lines.map((line) => line.snapshot.service.name))];
   return names.length <= 1 ? (names[0] ?? "") : `${names.slice(0, -1).join(", ")} & ${names.at(-1)}`;
@@ -189,7 +194,7 @@ export function QuotationDocument({ quotation: q, company }: { quotation: Quotat
                             <tr key={line.id} className="break-inside-avoid align-top">
                               <td className="px-3 py-3 text-neutral-500">{index + 1}</td>
                               <td className="px-3 py-3">
-                                <p className="font-medium text-neutral-900">{s.service.name}</p>
+                                <p className="font-medium text-neutral-900">{lineTitle(s)}</p>
                                 <p className="text-xs text-neutral-500">{[s.artist?.code, s.video_type?.name, s.performer?.code, languages].filter(Boolean).join(" · ")}</p>
                               </td>
                               <td className="whitespace-nowrap px-3 py-3 text-right text-neutral-700">{s.duration_label || "—"}</td>

@@ -4,7 +4,7 @@ import { useState } from "react";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import type { Quotation, QuotationLookups, QuotationStatus } from "@/lib/erp/types";
-import { ApiError, api } from "@/lib/erp/api";
+import { ApiError, api, quotationsListUrl } from "@/lib/erp/api";
 import { useApi } from "@/lib/erp/use-api";
 import { useAuth } from "@/lib/erp/auth-context";
 import { PaymentsPanel } from "@/components/erp/payments/PaymentsPanel";
@@ -68,6 +68,7 @@ export default function QuotationPage() {
   const lookups = useApi<{ data: QuotationLookups }>("/lookups/quotation-form").data?.data;
   const [busy, setBusy] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [confirmUnaccept, setConfirmUnaccept] = useState(false);
 
   const q = data?.data;
 
@@ -83,8 +84,10 @@ export default function QuotationPage() {
   async function changeStatus(status: QuotationStatus) {
     setBusy(status);
     try {
+      const unaccepting = q!.status === "accepted" && status === "sent";
       await api.patch(`/quotations/${q!.id}/status`, { status });
-      toast.success(`Quotation marked ${status}.`);
+      toast.success(unaccepting ? "Quotation marked as not accepted; it is back to sent." : `Quotation marked ${status}.`);
+      setConfirmUnaccept(false);
       reload();
     } catch (e) {
       toast.error((e as ApiError).field("status") ?? (e as ApiError).message);
@@ -98,7 +101,7 @@ export default function QuotationPage() {
     try {
       await api.delete(`/quotations/${q!.id}`);
       toast.success(`Quotation ${q!.quotation_number} deleted.`);
-      router.push("/quotations");
+      router.push(quotationsListUrl());
     } catch (e) {
       toast.error((e as ApiError).message);
       setBusy(null);
@@ -112,7 +115,16 @@ export default function QuotationPage() {
     <>
       <div className="no-print mb-6 flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3">
-          <Link href="/quotations" className="rounded-md p-1.5 text-neutral-500 hover:bg-neutral-100" aria-label="Back to quotations">
+          <Link
+            href="/quotations"
+            onClick={(e) => {
+              // Back to the page and filters the list was left on
+              e.preventDefault();
+              router.push(quotationsListUrl());
+            }}
+            className="rounded-md p-1.5 text-neutral-500 hover:bg-neutral-100"
+            aria-label="Back to quotations"
+          >
             <Icon name="chevronLeft" />
           </Link>
           <h1 className="text-xl font-semibold text-ink">{q.quotation_number}</h1>
@@ -125,11 +137,19 @@ export default function QuotationPage() {
           )}
         </div>
         <div className="flex flex-wrap gap-2">
-          {q.next_statuses.map((status) => (
-            <Button key={status} variant={STATUS_ACTIONS[status].variant} size="sm" loading={busy === status} disabled={busy !== null} onClick={() => changeStatus(status)}>
-              {STATUS_ACTIONS[status].label}
-            </Button>
-          ))}
+          {q.next_statuses.map((status) =>
+            q.status === "accepted" && status === "sent" ? (
+              // Undoes an acceptance made by mistake; confirmed first
+              <Button key={status} variant="secondary" size="sm" disabled={busy !== null} onClick={() => setConfirmUnaccept(true)}>
+                <Icon name="x" className="h-3.5 w-3.5" />
+                Mark as not accepted
+              </Button>
+            ) : (
+              <Button key={status} variant={STATUS_ACTIONS[status].variant} size="sm" loading={busy === status} disabled={busy !== null} onClick={() => changeStatus(status)}>
+                {STATUS_ACTIONS[status].label}
+              </Button>
+            ),
+          )}
           {editable && (
             <Link href={`/quotations/${q.id}/edit`} className={buttonClass("secondary", "sm")}>
               <Icon name="pencil" className="h-3.5 w-3.5" />
@@ -187,6 +207,15 @@ export default function QuotationPage() {
         </div>
       )}
 
+      <ConfirmDialog
+        open={confirmUnaccept}
+        title="Mark as not accepted?"
+        message={`${q.quotation_number} goes back to Sent. It stops counting as a closing in Business Reports until it is accepted again. This is recorded in the activity log.`}
+        confirmLabel="Mark as not accepted"
+        loading={busy === "sent"}
+        onConfirm={() => changeStatus("sent")}
+        onClose={() => setConfirmUnaccept(false)}
+      />
       <ConfirmDialog
         open={confirmDelete}
         title="Delete quotation?"

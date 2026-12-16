@@ -1405,11 +1405,14 @@ export interface PaymentAttachment {
 export interface LineSnapshot {
   service: { id: string; name: string; slug: string };
   artist: { id: string; code: string; name: string } | null;
-  language: { id: string; name: string } | null;
-  source_language: { id: string; name: string } | null;
+  /** id is null for a language typed in on the quotation rather than picked from the list */
+  language: { id: string | null; name: string } | null;
+  source_language: { id: string | null; name: string } | null;
   video_type: { id: string; name: string } | null;
   performer: { id: string; code: string; name: string } | null;
   duration_label: string;
+  /** 'translation': a translation charge added with a dubbing line, priced by hand */
+  kind?: 'translation';
 }
 
 export const quotations = pgTable(

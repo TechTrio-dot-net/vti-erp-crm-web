@@ -261,11 +261,8 @@ router.post('/quotations/:id/payments', uploadAttachment, async (req, res) => {
   if (pending.lte(0)) throw ValidationError.of({ amount: 'This quotation is already fully paid.' });
   if (value.gt(pending)) throw ValidationError.of({ amount: `Only ₹${money(pending)} is pending on this quotation.` });
   if (paidOn! > dayIn(new Date())) throw ValidationError.of({ paid_on: 'The payment date cannot be in the future.' });
-  // Every payment needs its proof
-  if (!req.file) throw ValidationError.of({ attachment: 'Attach a screenshot of the payment.' });
-
-  // Stored first so a rejected file never leaves a payment without its proof
-  const attachment = await saveAttachment(req.file);
+  // The screenshot is optional; when one is attached it is stored first, so a rejected file fails the request
+  const attachment = req.file ? await saveAttachment(req.file) : null;
   try {
     await db.transaction(async (tx) => {
       await tx.insert(quotationPayments).values({

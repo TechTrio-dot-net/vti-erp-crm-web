@@ -1,9 +1,11 @@
 import { Router, type NextFunction, type Request, type Response } from 'express';
-import { sql, type SQL } from 'drizzle-orm';
+import { like, sql, type SQL } from 'drizzle-orm';
 import { db } from '../db/index';
+import { clients, leads } from '../db/schema';
 import { authMiddleware, type AuthRequest } from '../lib/auth';
-import { APP_TIMEZONE, addDays, isCoordination, todayLocal } from '../lib/crm';
-import { sendError } from '../lib/http';
+import { firstFree, likePrefix } from '../lib/batch';
+import { APP_TIMEZONE, addDays, formatPhone, isCoordination, todayLocal } from '../lib/crm';
+import { isUuid, sendError } from '../lib/http';
 import { syncWonLeadClients } from './clients';
 
 const router = Router();
@@ -22,6 +24,31 @@ const day = (column: string) => sql.raw(`(${column} AT TIME ZONE '${APP_TIMEZONE
 async function rows<T>(query: SQL): Promise<T[]> {
   return (await db.execute<T & Record<string, unknown>>(query)).rows as T[];
 }
+
+/**
+ * The client a quotation's customer is (or would be): the client of its CRM lead, else one with the
+ * same email, the same last 10 phone digits or the same company / client name.
+ */
+const quotationClientMatch = (q: string, c: string) => sql.raw(`(
+  (${q}_lead.client_id = ${c}.id)
+  OR (nullif(trim(${q}.client_email), '') IS NOT NULL AND lower(${c}.contact_email) = lower(trim(${q}.client_email)))
+  OR (length(regexp_replace(coalesce(${q}.client_phone, ''), '[^0-9]', '', 'g')) >= 10
+      AND right(regexp_replace(coalesce(${c}.phone, ''), '[^0-9]', '', 'g'), 10) = right(regexp_replace(${q}.client_phone, '[^0-9]', '', 'g'), 10))
+  OR lower(trim(${c}.company_name)) = lower(trim(coalesce(nullif(trim(${q}.client_company), ''), ${q}.client_name)))
+)`);
+
+type AwaitingRow = {
+  id: string;
+  /** crm: a client with a won lead; quotation: an accepted quotation whose client has no project yet */
+  source: 'crm' | 'quotation';
+  quotationId: string | null;
+  quotationNumber: string | null;
+  companyName: string;
+  phone: string | null;
+  dealValue: number;
+  wonAt: string | null;
+  bdmName: string | null;
+};
 
 /** Won clients waiting for a project, production follow-ups, closed/lost leads and BDM hours */
 router.get('/dashboard', async (_req, res) => {
@@ -51,17 +78,33 @@ router.get('/dashboard', async (_req, res) => {
         FROM projects p, jsonb_array_elements(p.workflow) w
         WHERE p.project_status <> 'COMPLETED'
         GROUP BY 1`),
-      rows<{ id: string; companyName: string; phone: string | null; dealValue: number; wonAt: string | null; bdmName: string | null }>(sql`
-        SELECT c.id, c.company_name AS "companyName", c.phone,
-          coalesce(sum(l.estimated_value), 0)::float8 AS "dealValue", max(l.closed_at) AS "wonAt",
-          (array_agg(u.name ORDER BY l.closed_at DESC NULLS LAST))[1] AS "bdmName"
-        FROM clients c
-        JOIN leads l ON l.client_id = c.id AND l.stage = 'WON'
-        LEFT JOIN users u ON u.id = l.assigned_to
-        WHERE NOT EXISTS (SELECT 1 FROM projects p WHERE p.client_id = c.id)
-        GROUP BY c.id
-        ORDER BY max(l.closed_at) DESC NULLS LAST
-        LIMIT 20`),
+      // Every won client with no project, plus accepted quotations whose client has none (written
+      // without a CRM lead, or for a lead that wasn't marked won). Newest first; the page searches them.
+      rows<AwaitingRow>(sql`
+        SELECT * FROM (
+          SELECT c.id::text AS id, 'crm' AS source, NULL::text AS "quotationId", NULL::text AS "quotationNumber",
+            c.company_name AS "companyName", c.phone,
+            coalesce(sum(l.estimated_value), 0)::float8 AS "dealValue", max(l.closed_at) AS "wonAt",
+            (array_agg(u.name ORDER BY l.closed_at DESC NULLS LAST))[1] AS "bdmName"
+          FROM clients c
+          JOIN leads l ON l.client_id = c.id AND l.stage = 'WON'
+          LEFT JOIN users u ON u.id = l.assigned_to
+          WHERE NOT EXISTS (SELECT 1 FROM projects p WHERE p.client_id = c.id)
+          GROUP BY c.id
+          UNION ALL
+          SELECT 'quotation:' || q.id AS id, 'quotation' AS source, q.id::text, q.quotation_number,
+            coalesce(nullif(trim(q.client_company), ''), q.client_name), q.client_phone,
+            q.subtotal::float8, coalesce(q.accepted_at, q.updated_at), coalesce(lu.name, cu.name)
+          FROM quotations q
+          LEFT JOIN leads q_lead ON q_lead.id = q.lead_id
+          LEFT JOIN users lu ON lu.id = q_lead.assigned_to
+          LEFT JOIN users cu ON cu.id = q.created_by
+          WHERE q.status = 'accepted' AND q.deleted_at IS NULL
+            AND NOT (q_lead.stage = 'WON' AND q_lead.client_id IS NOT NULL)
+            AND NOT EXISTS (SELECT 1 FROM projects p JOIN clients c ON c.id = p.client_id WHERE ${quotationClientMatch('q', 'c')})
+        ) awaiting
+        ORDER BY "wonAt" DESC NULLS LAST
+        LIMIT 500`),
       rows<{ id: string; projectName: string; clientName: string; projectStatus: string; endDate: string | null; workflow: Array<{ key: string; label: string; status: string }> }>(sql`
         SELECT p.id, p.project_name AS "projectName", c.company_name AS "clientName", p.project_status AS "projectStatus",
           p.end_date AS "endDate", p.workflow
@@ -87,6 +130,54 @@ router.get('/dashboard', async (_req, res) => {
     res.json({ totals: totals[0], steps, awaitingProject: awaiting, production, recentWon, bdmHours, range: { weekFrom, today, monthStart } });
   } catch (err) {
     sendError(res, err, 'Failed to load the coordination dashboard');
+  }
+});
+
+/**
+ * The client to create a project for, from an accepted quotation: its lead's client, an existing client
+ * with the same email / phone / name, or a new client from the quotation's details.
+ */
+router.post('/quotations/:id/client', async (req, res) => {
+  try {
+    const id = String(req.params.id);
+    if (!isUuid(id)) return res.status(404).json({ message: 'Quotation not found' });
+    const [q] = await rows<{ id: string; leadId: string | null; clientName: string; clientCompany: string | null; clientEmail: string | null; clientPhone: string | null; clientAddress: string | null }>(sql`
+      SELECT q.id, q.lead_id AS "leadId", q.client_name AS "clientName", q.client_company AS "clientCompany",
+        q.client_email AS "clientEmail", q.client_phone AS "clientPhone", q.client_address AS "clientAddress"
+      FROM quotations q WHERE q.id = ${id} AND q.status = 'accepted' AND q.deleted_at IS NULL`);
+    if (!q) return res.status(404).json({ message: 'Only an accepted quotation can become a project' });
+
+    const [match] = await rows<{ id: string; companyName: string }>(sql`
+      SELECT c.id, c.company_name AS "companyName"
+      FROM quotations q LEFT JOIN leads q_lead ON q_lead.id = q.lead_id, clients c
+      WHERE q.id = ${id} AND ${quotationClientMatch('q', 'c')}
+      ORDER BY (c.id = q_lead.client_id) DESC NULLS LAST, c.created_at
+      LIMIT 1`);
+    let client = match ?? null;
+    if (!client) {
+      const name = q.clientCompany?.trim() || q.clientName.trim() || 'Client';
+      const email = q.clientEmail?.trim().toLowerCase() || null;
+      const digits = q.clientPhone?.replace(/\D/g, '').slice(-10) || null;
+      const base = (email?.split('@')[0] || digits || name).toLowerCase().replace(/[^a-z0-9._-]/g, '') || 'client';
+      const taken = await db.select({ login: clients.portalLogin }).from(clients).where(like(clients.portalLogin, `${likePrefix(base)}%`));
+      const [created] = await db
+        .insert(clients)
+        .values({
+          companyName: name,
+          contactName: q.clientName.trim() || name,
+          contactEmail: email,
+          phone: q.clientPhone ? formatPhone(q.clientPhone) : null,
+          address: q.clientAddress?.trim() || null,
+          portalLogin: firstFree(base, '-', taken.map((t) => t.login)),
+        })
+        .returning({ id: clients.id, companyName: clients.companyName });
+      client = created;
+    }
+    // A lead with no client yet is linked, so the client's page and project suggestions find the quotation
+    if (q.leadId) await db.update(leads).set({ clientId: client.id }).where(sql`${leads.id} = ${q.leadId} AND ${leads.clientId} IS NULL`);
+    res.json({ id: client.id, companyName: client.companyName });
+  } catch (err) {
+    sendError(res, err, 'Could not prepare the client for this quotation');
   }
 });
 

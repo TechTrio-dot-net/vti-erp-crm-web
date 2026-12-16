@@ -1,5 +1,6 @@
 "use client";
 
+import { lineTitle } from "./QuotationDocument";
 import type { ReactNode } from "react";
 import type { Calculation, Id, Option, PricedLine } from "@/lib/erp/types";
 import { formatMoney, trimNumber, unitSuffix } from "@/lib/erp/format";
@@ -96,7 +97,7 @@ function SummaryLine({
   const s = line.snapshot;
   // The artist can be changed here whenever this viewer may choose one for this
   // service; otherwise the assigned code is shown, or nothing while it's pending.
-  const assignable = Boolean(onAssignArtist) && (artistOptions?.length ?? 0) > 0;
+  const assignable = Boolean(onAssignArtist) && (artistOptions?.length ?? 0) > 0 && s.kind !== "translation";
   const artistLabel = ["video-editing", "video-edit"].includes(s.service.slug) ? "Video editor" : "Artist";
   const details: [string, string][] = [
     ...(!assignable && s.artist ? ([[artistLabel, s.artist.code]] as [string, string][]) : []),
@@ -120,11 +121,11 @@ function SummaryLine({
   return (
     <li className="px-5 py-4">
       <div className="flex items-start justify-between gap-3">
-        <p className="text-sm font-semibold text-neutral-900">{s.service.name}</p>
+        <p className="text-sm font-semibold text-neutral-900">{lineTitle(s)}</p>
         <div className="flex items-center gap-2">
           <p className="text-sm font-semibold text-neutral-900">{formatMoney(line.line_total, currency)}</p>
           {onRemove && (
-            <button type="button" onClick={onRemove} className="rounded p-1 text-neutral-400 hover:bg-ink hover:text-paper" aria-label={`Remove ${s.service.name}`}>
+            <button type="button" onClick={onRemove} className="rounded p-1 text-neutral-400 hover:bg-ink hover:text-paper" aria-label={`Remove ${lineTitle(s)}`}>
               <Icon name="trash" className="h-4 w-4" />
             </button>
           )}

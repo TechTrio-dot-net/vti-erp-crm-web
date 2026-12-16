@@ -45,6 +45,12 @@ const SERVICE_LABELS: Record<string, Partial<Record<ServiceField, string>>> = {
   dubbing: { artist_id: "Dubbing Artist", language_id: "Dubbing Language" },
 };
 
+/** The language select's "type it in" choice; the name then goes in language_name / source_language_name. */
+const OTHER_LANGUAGE = "__other";
+const LANGUAGE_FIELDS = { language_id: "language_name", source_language_id: "source_language_name" } as const;
+type LanguageField = keyof typeof LANGUAGE_FIELDS;
+const isLanguageField = (field: ServiceField): field is LanguageField => field in LANGUAGE_FIELDS;
+
 const VALIDITY_OPTIONS: Option[] = [
   { value: "15_days", label: "15 days" },
   { value: "1_month", label: "1 month" },
@@ -71,6 +77,11 @@ interface Draft {
   performer_id: string;
   /** Asked for only when the chosen video type has no fixed rate. */
   custom_price: string;
+  /** Typed in when the language select is on "Other". */
+  language_name: string;
+  source_language_name: string;
+  /** Dubbing only: translation charges added as a line of their own. */
+  translation_price: string;
   duration: PresetOrCustomValue;
   quantity: PresetOrCustomValue;
 }
@@ -118,6 +129,9 @@ function emptyDraft(presets: number[] = [1]): Draft {
     source_language_id: "",
     performer_id: "",
     custom_price: "",
+    language_name: "",
+    source_language_name: "",
+    translation_price: "",
     duration: { mode: "preset", preset: "", custom: "", unit: "minutes" },
     quantity: { mode: "preset", preset: presets.includes(1) ? "1" : "", custom: "" },
   };
@@ -138,6 +152,13 @@ function buildItem(service: LookupService | undefined, draft: Draft, videoType: 
   const item: QuotationItemInput = { service_id: service.id, quantity: 0 };
 
   for (const field of service.fields) {
+    if (isLanguageField(field) && draft[field] === OTHER_LANGUAGE) {
+      const name = draft[LANGUAGE_FIELDS[field]].trim();
+      if (!name) return null;
+      item[field] = null;
+      item[LANGUAGE_FIELDS[field]] = name;
+      continue;
+    }
     if (!draft[field]) return null;
     item[field] = draft[field];
   }
@@ -176,6 +197,23 @@ function buildItem(service: LookupService | undefined, draft: Draft, videoType: 
   return item;
 }
 
+/** The translation line that goes with a dubbing line, or null when no translation charges are entered. */
+function buildTranslation(service: LookupService | undefined, draft: Draft, line: QuotationItemInput | null): QuotationItemInput | null {
+  if (!line || !service?.fields.includes("source_language_id") || draft.translation_price.trim() === "") return null;
+  const price = Number(draft.translation_price);
+  if (!(price > 0)) return null;
+  return {
+    service_id: service.id,
+    kind: "translation",
+    quantity: 1,
+    custom_price: price,
+    language_id: line.language_id ?? null,
+    source_language_id: line.source_language_id ?? null,
+    language_name: line.language_name ?? null,
+    source_language_name: line.source_language_name ?? null,
+  };
+}
+
 function toItemInput(line: NonNullable<Quotation["items"]>[number]): QuotationItemInput {
   return {
     service_id: line.service_id,
@@ -188,6 +226,9 @@ function toItemInput(line: NonNullable<Quotation["items"]>[number]): QuotationIt
     ...(line.duration_id ? { duration_id: line.duration_id } : Number(line.duration_minutes) > 0 ? { duration_minutes: Number(line.duration_minutes) } : {}),
     quantity: line.quantity,
     custom_price: line.custom_price ?? null,
+    language_name: line.language_name ?? (line.language_id ? null : (line.snapshot?.language?.name ?? null)),
+    source_language_name: line.source_language_name ?? (line.source_language_id ? null : (line.snapshot?.source_language?.name ?? null)),
+    kind: line.kind ?? line.snapshot?.kind ?? null,
   };
 }
 
@@ -245,9 +286,11 @@ export function QuotationForm({ initial, prefill, leadId }: {
       ? lookups?.video_types.find((v) => String(v.id) === draft.video_type_id)
       : undefined;
   const draftItem = buildItem(activeService, draft, selectedVideoType);
+  const translationItem = buildTranslation(activeService, draft, draftItem);
+  const translationInvalid = draft.translation_price.trim() !== "" && !(Number(draft.translation_price) > 0);
 
   const includeGst = doc.include_gst ?? true;
-  const preview = useCalculation(draftItem ? [draftItem] : null, includeGst);
+  const preview = useCalculation(draftItem ? [draftItem, ...(translationItem ? [translationItem] : [])] : null, includeGst);
   const totals = useCalculation(items.length > 0 ? items : null, includeGst);
 
   const lineError = (field: string) => preview.error?.field(`items.0.${field}`);
@@ -288,21 +331,22 @@ export function QuotationForm({ initial, prefill, leadId }: {
   function selectService(slug: string) {
     setActiveSlug(slug);
     // Artists and video types differ per service; keep language, duration and quantity.
-    setDraft((current) => ({ ...current, artist_id: "", video_type_id: "", performer_id: "", custom_price: "" }));
+    setDraft((current) => ({ ...current, artist_id: "", video_type_id: "", performer_id: "", custom_price: "", translation_price: "" }));
   }
 
   /** Picking an artist clears a language that artist doesn't perform in. */
   function selectArtist(artistId: string) {
     const artist = activeService.artists.find((a) => String(a.id) === artistId);
-    const covered = !artist || artist.language_ids.length === 0 || artist.language_ids.some((id) => String(id) === draft.language_id);
+    const covered =
+      !artist || artist.language_ids.length === 0 || draft.language_id === OTHER_LANGUAGE || artist.language_ids.some((id) => String(id) === draft.language_id);
     update({ artist_id: artistId, ...(covered ? {} : { language_id: "" }) });
   }
 
   function addToQuotation() {
-    if (!draftItem || !preview.data) return;
-    setItems((current) => [...current, draftItem]);
+    if (!draftItem || !preview.data || translationInvalid) return;
+    setItems((current) => [...current, draftItem, ...(translationItem ? [translationItem] : [])]);
     setDraft(emptyDraft(lookups?.quantity_presets));
-    toast.success(`${activeService?.name} added to the quotation.`);
+    toast.success(`${activeService?.name}${translationItem ? " and translation" : ""} added to the quotation.`);
   }
 
   async function save() {
@@ -356,13 +400,18 @@ export function QuotationForm({ initial, prefill, leadId }: {
     selectedArtist && selectedArtist.language_ids.length > 0
       ? languageOptions.filter((o) => selectedArtist.language_ids.some((id) => String(id) === o.value))
       : languageOptions;
+  const otherOption: Option = { value: OTHER_LANGUAGE, label: "Other (type the language)…" };
   const fieldOptions: Record<ServiceField, Option[]> = {
     artist_id: activeService.artists.map((a) => ({ value: String(a.id), label: a.code })),
     video_type_id: lookups.video_types.map((v) => ({ value: String(v.id), label: v.name })),
-    source_language_id: languageOptions,
+    source_language_id: [...languageOptions, otherOption],
     // The dubbing language can't be the same as the source language.
-    language_id: spokenLanguages.filter((o) => !(activeService.fields.includes("source_language_id") && o.value === draft.source_language_id)),
+    language_id: [
+      ...spokenLanguages.filter((o) => !(activeService.fields.includes("source_language_id") && o.value === draft.source_language_id)),
+      otherOption,
+    ],
   };
+  const offersTranslation = activeService.fields.includes("source_language_id");
 
   // Coordination assigns artists to saved lines straight from the summary.
   const artistOptions: Record<Id, Option[]> = Object.fromEntries(
@@ -430,6 +479,18 @@ export function QuotationForm({ initial, prefill, leadId }: {
                         error={lineError(field)}
                         hint={field === "artist_id" && fieldOptions.artist_id.length === 0 ? "No active artists for this service yet." : undefined}
                       />
+                      {isLanguageField(field) && draft[field] === OTHER_LANGUAGE && (
+                        <FormInput
+                          label={`${labels[field]} (type it)`}
+                          required
+                          maxLength={60}
+                          placeholder="e.g. Bhojpuri"
+                          value={draft[LANGUAGE_FIELDS[field]]}
+                          onChange={(e) => update({ [LANGUAGE_FIELDS[field]]: e.target.value } as Partial<Draft>)}
+                          error={lineError(LANGUAGE_FIELDS[field])}
+                          hint="Not in the list. Priced with the standard rate for any language; enter a price below if there is none."
+                        />
+                      )}
                       {field === "video_type_id" && selectedVideoType?.requires_performer && (
                         <Select
                           label="Performer"
@@ -484,6 +545,20 @@ export function QuotationForm({ initial, prefill, leadId }: {
                     error={lineError("custom_price")}
                     hint={priceHint}
                   />
+                  {offersTranslation && (
+                    <FormInput
+                      label="Translation charges (₹)"
+                      type="number"
+                      inputMode="decimal"
+                      step="0.01"
+                      min="0.01"
+                      placeholder="Optional"
+                      value={draft.translation_price}
+                      onChange={(e) => update({ translation_price: e.target.value })}
+                      error={translationInvalid ? "The amount must be more than zero." : preview.error?.field("items.1.custom_price")}
+                      hint="Optional. Added to the quotation as a separate “Dubbing – Translation” line with this amount."
+                    />
+                  )}
                 </div>
 
                 {previewProblem && (
@@ -500,13 +575,19 @@ export function QuotationForm({ initial, prefill, leadId }: {
                       <>
                         Price for this service:{" "}
                         <span className="font-semibold text-ink">{formatMoney(preview.data.items[0].line_total, preview.data.currency)}</span>
+                        {preview.data.items[1] && (
+                          <>
+                            {" "}+ translation{" "}
+                            <span className="font-semibold text-ink">{formatMoney(preview.data.items[1].line_total, preview.data.currency)}</span>
+                          </>
+                        )}
                         {includeGst && lookups.tax.enabled && <span className="text-neutral-400"> + {lookups.tax.label}</span>}
                       </>
                     ) : (
                       "Complete all fields to see the price."
                     )}
                   </p>
-                  <Button onClick={addToQuotation} disabled={!draftItem || !preview.data || preview.loading}>
+                  <Button onClick={addToQuotation} disabled={!draftItem || !preview.data || preview.loading || translationInvalid}>
                     <Icon name="plus" className="h-4 w-4" />
                     Add to quotation
                   </Button>

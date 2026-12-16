@@ -37,7 +37,8 @@ const TRANSITIONS: Record<QuotationStatus, QuotationStatus[]> = {
   draft: ['sent', 'cancelled'],
   sent: ['accepted', 'rejected', 'draft', 'cancelled'],
   rejected: ['draft', 'cancelled'],
-  accepted: ['cancelled'],
+  // Back to sent undoes an acceptance made by mistake
+  accepted: ['sent', 'cancelled'],
   cancelled: [],
 };
 
@@ -126,6 +127,10 @@ export function serializeItem(item: ItemRow) {
     line_total: money(item.lineTotal),
     description: item.description,
     snapshot: item.snapshot ?? {},
+    // Typed-in languages and translation lines are sent back so editing re-prices them the same way
+    language_name: !item.languageId ? (item.snapshot?.language?.name ?? null) : null,
+    source_language_name: !item.sourceLanguageId ? (item.snapshot?.source_language?.name ?? null) : null,
+    kind: item.snapshot?.kind ?? null,
   };
 }
 
@@ -381,7 +386,17 @@ export async function changeStatus(req: Request, q: QuotationRow, status: Quotat
   }
   const now = new Date();
   const stamp: Partial<typeof quotations.$inferInsert> = {};
-  if (status === 'sent') stamp.sentAt = now;
+  const unaccepting = q.status === 'accepted' && status === 'sent';
+  if (unaccepting) {
+    // Money already received means the client did accept; the payments have to go first
+    if (Number(q.amountPaid) > 0 || q.paymentCompletedAt) {
+      throw ValidationError.of({ status: 'Payments are recorded on this quotation. Remove them before marking it as not accepted.' });
+    }
+    // The deal is no longer credited to anyone; it is credited afresh if accepted again
+    stamp.acceptedAt = null;
+    stamp.dealOwnerId = null;
+    stamp.leadQualityAtClose = null;
+  } else if (status === 'sent') stamp.sentAt = now;
   if (status === 'rejected') stamp.rejectedAt = now;
   if (status === 'cancelled') stamp.cancelledAt = now;
   if (status === 'accepted') {
@@ -400,7 +415,13 @@ export async function changeStatus(req: Request, q: QuotationRow, status: Quotat
     .set({ status, ...stamp, updatedBy: user.id, updatedAt: now })
     .where(eq(quotations.id, q.id))
     .returning();
-  await logActivity(req, 'status_changed', `Quotation ${q.quotationNumber} marked ${status}`, { id: q.id, type: 'Quotation' }, { from: q.status, to: status });
+  await logActivity(
+    req,
+    'status_changed',
+    unaccepting ? `Quotation ${q.quotationNumber} marked as not accepted (back to sent)` : `Quotation ${q.quotationNumber} marked ${status}`,
+    { id: q.id, type: 'Quotation' },
+    { from: q.status, to: status }
+  );
   flushDashboard();
   return updated;
 }

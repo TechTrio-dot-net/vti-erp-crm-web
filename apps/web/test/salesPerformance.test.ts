@@ -96,6 +96,12 @@ describe('Business Reports: closings, targets and exports', () => {
     await wonLead({ estimatedValue: 5000 });
     // A BDM never assigns targets
     await as(bdm).post('/api/v1/sales-performance/targets').send({ user_ids: [bdm.userId], period_type: 'monthly', date: '2026-06', amount: 1 }).expect(403);
+    // Only BDMs can be given a target, and only BDMs are offered
+    const editor = await actingAsRole('VIDEO_EDITOR', { name: 'Vikas Editor' });
+    await as(admin).post('/api/v1/sales-performance/targets').send({ user_ids: [editor.userId], period_type: 'monthly', date: '2026-06', amount: 1000 }).expect(422);
+    const { body: options } = await as(admin).get('/api/v1/sales-performance/options').expect(200);
+    expect((options.data.assignable as { role: string }[]).every((p) => p.role === 'SALES')).toBe(true);
+    expect((options.data.assignable as { id: string }[]).map((p) => p.id)).toEqual(expect.arrayContaining([bdm.userId, otherBdm.userId]));
 
     const { body } = await as(admin).post('/api/v1/sales-performance/targets')
       .send({ user_ids: [bdm.userId, otherBdm.userId], period_type: 'monthly', date: '2026-06', amount: 4000 }).expect(201);

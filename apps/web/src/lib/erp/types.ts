@@ -125,18 +125,26 @@ export interface QuotationItemInput {
   quantity: number;
   /** A rate replacing the base price, in the rule's unit; required where there is no base price. */
   custom_price?: number | string | null;
+  /** A language typed in by hand when it isn't in the list (language_id left empty). */
+  language_name?: string | null;
+  source_language_name?: string | null;
+  /** "translation": a dubbing translation charge entered by hand. */
+  kind?: "translation" | null;
 }
 
 export interface LineSnapshot {
   service: { id: Id; name: string; slug: string };
   /** Null until coordination assigns an artist. */
   artist: { id: Id; code: string; name: string } | null;
-  language: { id: Id; name: string } | null;
-  source_language: { id: Id; name: string } | null;
+  /** id is null for a language typed in by hand. */
+  language: { id: Id | null; name: string } | null;
+  source_language: { id: Id | null; name: string } | null;
   video_type: { id: Id; name: string } | null;
   /** Absent on lines saved before performers existed. */
   performer?: { id: Id; code: string; name: string } | null;
   duration_label: string;
+  /** "translation" for a dubbing translation charge. */
+  kind?: "translation";
 }
 
 export interface PricedLine extends QuotationItemInput {

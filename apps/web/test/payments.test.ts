@@ -94,7 +94,7 @@ describe('Payments', () => {
     expect(listed.body.data).toEqual([]);
   });
 
-  it('validates the payment details and the screenshot', async () => {
+  it('validates the payment details and the screenshot, which is optional', async () => {
     const admin = await actingAsRole(ROLE.ADMIN);
     const quotation = await sentQuotation(admin);
 
@@ -107,11 +107,15 @@ describe('Payments', () => {
     const notAnImage = await record(admin, quotation.id, { amount: '10' }, Buffer.from('<svg onload="alert(1)"/>')).expect(422);
     expect(notAnImage.body.errors.attachment).toBeDefined();
 
-    // The screenshot is required
-    const missing = await record(admin, quotation.id, { amount: '10' }, null).expect(422);
-    expect(missing.body.errors.attachment).toBeDefined();
+    // Nothing invalid was stored
     const shown = await as(admin).get(`/api/v1/quotations/${quotation.id}/payments`).expect(200);
     expect(shown.body.data.payments).toEqual([]);
+
+    // The screenshot is optional
+    const without = await record(admin, quotation.id, { amount: '10' }, null).expect(201);
+    expect(without.body.data.payments).toHaveLength(1);
+    expect(without.body.data.payments[0].attachment).toBeNull();
+    await as(admin).get(`/api/v1/payments/${without.body.data.payments[0].id}/attachment`).expect(404);
   });
 
   it('lets the recorder remove a payment, and recalculates what is paid', async () => {

@@ -135,7 +135,8 @@ router.get('/', requireAccessOrMenu('projects', 'read', 'nav.projects'), async (
 });
 
 /**
- * What the client bought, to pre-fill a new project: quotation lines for the client's leads, newest first,
+ * What the client bought, to pre-fill a new project: quotation lines for the client's leads, and accepted
+ * quotations written for the same customer without a lead (same email, phone or name), newest first,
  * with the project type each service suggests and the quantity ordered.
  */
 router.get('/suggestions', requirePermission('projects', 'create'), async (req, res) => {
@@ -155,9 +156,19 @@ router.get('/suggestions', requirePermission('projects', 'create'), async (req, 
       })
       .from(quotationItems)
       .innerJoin(quotations, eq(quotations.id, quotationItems.quotationId))
-      .innerJoin(leads, eq(leads.id, quotations.leadId))
+      .leftJoin(leads, eq(leads.id, quotations.leadId))
       .innerJoin(services, eq(services.id, quotationItems.serviceId))
-      .where(and(eq(leads.clientId, clientId), sql`${quotations.deletedAt} IS NULL`))
+      .where(
+        and(
+          sql`${quotations.deletedAt} IS NULL`,
+          sql`(${leads.clientId} = ${clientId} OR (${quotations.leadId} IS NULL AND ${quotations.status} = 'accepted' AND EXISTS (
+            SELECT 1 FROM clients c WHERE c.id = ${clientId} AND (
+              (nullif(trim(${quotations.clientEmail}), '') IS NOT NULL AND lower(c.contact_email) = lower(trim(${quotations.clientEmail})))
+              OR (length(regexp_replace(coalesce(${quotations.clientPhone}, ''), '[^0-9]', '', 'g')) >= 10
+                  AND right(regexp_replace(coalesce(c.phone, ''), '[^0-9]', '', 'g'), 10) = right(regexp_replace(${quotations.clientPhone}, '[^0-9]', '', 'g'), 10))
+              OR lower(trim(c.company_name)) = lower(trim(coalesce(nullif(trim(${quotations.clientCompany}), ''), ${quotations.clientName})))))))`
+        )
+      )
       .orderBy(desc(quotations.createdAt), asc(quotationItems.sortOrder))
       .limit(50);
     res.json(

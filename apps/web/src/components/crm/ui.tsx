@@ -169,9 +169,12 @@ export function DataTable<T extends Record<string, unknown>>({
   footer,
   actions,
   legend,
+  count,
 }: {
   title?: string;
   rows: T[];
+  /** The number in the header badge when rows are only part of the list; defaults to rows.length */
+  count?: number;
   columns: Column<T>[];
   empty?: string;
   csvName?: string;
@@ -197,7 +200,7 @@ export function DataTable<T extends Record<string, unknown>>({
       {(title || csvName || actions) && (
         <div className="flex flex-wrap items-center gap-2 px-5 py-3 border-b border-border/50">
           {title && <p className="text-[15px] font-semibold">{title}</p>}
-          <span className="badge badge-gray">{rows.length}</span>
+          <span className="badge badge-gray">{count ?? rows.length}</span>
           <div className="ml-auto flex items-center gap-2">
             {actions}
             {csvName && rows.length > 0 && (

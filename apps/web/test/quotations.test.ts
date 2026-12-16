@@ -13,6 +13,7 @@ import {
   seedTestCatalog,
   serviceIdOf,
   standardVideoEditingRate,
+  dubbingItem,
   videoEditingItem,
   voiceOverItem,
   type Actor,
@@ -169,6 +170,30 @@ describe('Quotations', () => {
     expect(Object.keys(body.errors)).toEqual(expect.arrayContaining(['client_email', 'client_phone', 'client_gstin']));
   });
 
+  it('takes a typed-in language for voice over and dubbing, and a translation charge with dubbing', async () => {
+    const employee = await actingAsRole(ROLE.EMPLOYEE);
+    const voice = await voiceOverItem({ language_id: null, language_name: '  Bhojpuri ' });
+    const dub = await dubbingItem({ language_id: null, language_name: 'Konkani' });
+    const translation = { service_id: dub.service_id, kind: 'translation', quantity: 1, custom_price: 1500, source_language_id: dub.source_language_id, language_name: 'Konkani' };
+
+    const { body } = await create(employee, await payload({ items: [voice, dub, translation] })).expect(201);
+    const [v, d, t] = body.data.items;
+    expect(v.snapshot.language).toEqual({ id: null, name: 'Bhojpuri' });
+    expect(v.language_name).toBe('Bhojpuri');
+    expect(v.line_total).toBe('6900.00'); // the artist's rate still applies (3 min × 2300)
+    expect(d.snapshot).toMatchObject({ source_language: { name: 'English' }, language: { id: null, name: 'Konkani' } });
+    expect(t).toMatchObject({ kind: 'translation', unit: 'per_unit', unit_price: '1500.00', line_total: '1500.00', description: 'Dubbing – Translation · English → Konkani · Qty 1' });
+    expect(Number(body.data.subtotal)).toBe(6900 + 3000 + 1500);
+
+    // A translation charge needs an amount and belongs to dubbing only
+    await as(employee).post('/api/v1/quotations/calculate').send({ items: [{ ...translation, custom_price: null }] }).expect(422);
+    await as(employee).post('/api/v1/quotations/calculate').send({ items: [{ ...translation, service_id: voice.service_id }] }).expect(422);
+    // A language still has to be picked or typed
+    await as(employee).post('/api/v1/quotations/calculate').send({ items: [await voiceOverItem({ language_id: null, language_name: '  ' })] }).expect(422);
+    // Same language on both sides is refused, typed or picked
+    await as(employee).post('/api/v1/quotations/calculate').send({ items: [await dubbingItem({ language_id: null, language_name: 'english' })] }).expect(422);
+  });
+
   it('saves nothing when only calculating', async () => {
     const employee = await actingAsRole(ROLE.EMPLOYEE);
 
@@ -237,10 +262,32 @@ describe('Quotations', () => {
 
       await as(admin).patch(`/api/v1/quotations/${id}/status`).send({ status: 'sent' }).expect(200);
       const accepted = await as(admin).patch(`/api/v1/quotations/${id}/status`).send({ status: 'accepted' }).expect(200);
-      expect(accepted.body.data.next_statuses).toEqual(['cancelled']);
+      expect(accepted.body.data.next_statuses).toEqual(['sent', 'cancelled']);
 
       // Accepted quotations are locked
       await as(admin).put(`/api/v1/quotations/${id}`).send(await payload()).expect(409);
+    });
+
+    it('can mark an accepted quotation as not accepted, unless payments are recorded', async () => {
+      const admin = await actingAsRole(ROLE.ADMIN);
+      const id = (await create(admin, await payload()).expect(201)).body.data.id;
+      await as(admin).patch(`/api/v1/quotations/${id}/status`).send({ status: 'sent' }).expect(200);
+      await as(admin).patch(`/api/v1/quotations/${id}/status`).send({ status: 'accepted' }).expect(200);
+
+      // Undone: back to sent, no longer credited, editable again
+      const undone = await as(admin).patch(`/api/v1/quotations/${id}/status`).send({ status: 'sent' }).expect(200);
+      expect(undone.body.data).toMatchObject({ status: 'sent', accepted_at: null });
+      const [row] = await db.select().from(quotations).where(eq(quotations.id, id));
+      expect(row).toMatchObject({ acceptedAt: null, dealOwnerId: null });
+      await as(admin).put(`/api/v1/quotations/${id}`).send(await payload()).expect(200);
+      const [{ n }] = await db.select({ n: count() }).from(activityLogs).where(eq(activityLogs.description, `Quotation ${row.quotationNumber} marked as not accepted (back to sent)`));
+      expect(Number(n)).toBe(1);
+
+      // With money received it stays accepted
+      await as(admin).patch(`/api/v1/quotations/${id}/status`).send({ status: 'accepted' }).expect(200);
+      await db.update(quotations).set({ amountPaid: '500' }).where(eq(quotations.id, id));
+      const refused = await as(admin).patch(`/api/v1/quotations/${id}/status`).send({ status: 'sent' }).expect(422);
+      expect(refused.body.errors.status[0]).toMatch(/Payments are recorded/);
     });
 
     it('only lets permitted roles delete', async () => {

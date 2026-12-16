@@ -22,6 +22,27 @@ export class ApiError extends Error {
 
 type Query = Record<string, string | number | boolean | null | undefined>;
 
+/** Where the quotations list was last left (page and filters), so leaving a quotation goes back there */
+const QUOTATIONS_LIST_KEY = "quotations:list";
+
+export function rememberQuotationsList(url: string): void {
+  try {
+    sessionStorage.setItem(QUOTATIONS_LIST_KEY, url);
+  } catch {
+    /* storage unavailable: Back falls back to the first page */
+  }
+}
+
+export function quotationsListUrl(): string {
+  try {
+    const url = sessionStorage.getItem(QUOTATIONS_LIST_KEY);
+    if (url && /^\/quotations(\?|$)/.test(url)) return url;
+  } catch {
+    /* ignore */
+  }
+  return "/quotations";
+}
+
 export function withQuery(path: string, query: Query = {}): string {
   const params = new URLSearchParams();
   for (const [key, value] of Object.entries(query)) {

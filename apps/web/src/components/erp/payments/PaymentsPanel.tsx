@@ -80,12 +80,6 @@ export function PaymentsPanel({ quotationId, currency, onChange }: { quotationId
   async function submit(event: FormEvent) {
     event.preventDefault();
     if (!form) return;
-    // Every payment needs proof; the API refuses one without it too.
-    if (!form.attachment) {
-      setFormError(new ApiError(422, "Attach a screenshot of the payment.", { attachment: ["Attach a screenshot of the payment."] }));
-      return;
-    }
-
     const body = new FormData();
     for (const [key, value] of Object.entries(form)) {
       if (key === "attachment") {
@@ -312,8 +306,7 @@ export function PaymentsPanel({ quotationId, currency, onChange }: { quotationId
             />
             <Field
               className="sm:col-span-2"
-              label="Payment screenshot"
-              required
+              label="Payment screenshot (optional)"
               htmlFor="payment-attachment"
               error={fieldError("attachment")}
               hint={`JPG, PNG, WebP or PDF, up to ${Math.round(options.max_attachment_bytes / 1024 / 1024)} MB.`}
@@ -321,7 +314,6 @@ export function PaymentsPanel({ quotationId, currency, onChange }: { quotationId
               <input
                 id="payment-attachment"
                 type="file"
-                required
                 accept="image/jpeg,image/png,image/webp,application/pdf"
                 onChange={(e) => setForm({ ...form, attachment: e.target.files?.[0] ?? null })}
                 className={`${inputClass} file:mr-3 file:rounded file:border-0 file:bg-neutral-100 file:px-2 file:py-1 file:text-sm ${fieldError("attachment") ? inputErrorClass : ""}`}

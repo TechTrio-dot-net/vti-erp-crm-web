@@ -5,13 +5,15 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useQuery } from "@tanstack/react-query";
 import {
-  AlertTriangle, ArrowRight, CheckCircle2, Clock, FolderKanban, FolderPlus, Hourglass, IndianRupee, Timer, Trophy, XCircle,
+  AlertTriangle, ArrowRight, CheckCircle2, Clock, FolderKanban, FolderPlus, Hourglass, IndianRupee, Loader2, Search, Timer, Trophy, XCircle,
 } from "lucide-react";
+import { toast } from "sonner";
 import { api } from "@/lib/api";
 import { useAuthStore } from "@/store/auth";
 import { compactInr, fmtDate, inr, isCoordination, isCrmAdmin } from "@/lib/crm";
 import { useCrmUi } from "@/store/crm";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { DataTable, ErrorState, LoadingBlock, PageHeader, StatCard } from "@/components/crm/ui";
 import { CreateProjectDialog, STATUS_META, WORKFLOW_STEPS, WorkflowChips, stepIcon, type WorkflowStep } from "@/components/projects/Workflow";
 import { LeaveDashboardWidget } from "@/components/leave/LeaveDashboardWidget";
@@ -23,11 +25,27 @@ type Dashboard = {
     activeProjects: number; onHoldProjects: number; completedProjects: number; overdueProjects: number;
   };
   steps: Array<{ key: string; label: string; pending: number; inProgress: number; done: number }>;
-  awaitingProject: Array<{ id: string; companyName: string; phone: string | null; dealValue: number; wonAt: string | null; bdmName: string | null }>;
+  awaitingProject: AwaitingRow[];
   production: Array<{ id: string; projectName: string; clientName: string; projectStatus: string; endDate: string | null; workflow: WorkflowStep[] }>;
   recentWon: Array<{ id: string; name: string; service: string | null; value: number | null; closedAt: string; bdmName: string | null }>;
   bdmHours: Array<{ userId: string; name: string; minutes: number }>;
 };
+
+/** A won client with no project, or an accepted quotation whose client has none yet */
+type AwaitingRow = {
+  id: string;
+  source: "crm" | "quotation";
+  quotationId: string | null;
+  quotationNumber: string | null;
+  companyName: string;
+  phone: string | null;
+  dealValue: number;
+  wonAt: string | null;
+  bdmName: string | null;
+};
+
+/** Rows shown before "Show all" */
+const AWAITING_SHOWN = 20;
 
 const hours = (minutes: number) => `${Math.floor(minutes / 60)}h ${String(minutes % 60).padStart(2, "0")}m`;
 
@@ -36,6 +54,22 @@ export default function CoordinationDashboardPage() {
   const role = useAuthStore((s) => s.user?.role);
   const openLead = useCrmUi((s) => s.openLead);
   const [projectFor, setProjectFor] = useState<{ id: string; companyName: string } | null>(null);
+  const [awaitingSearch, setAwaitingSearch] = useState("");
+  const [showAllAwaiting, setShowAllAwaiting] = useState(false);
+  const [preparing, setPreparing] = useState<string | null>(null);
+
+  // An accepted quotation needs a client before it can become a project: found or created on the server
+  async function createProjectFor(row: AwaitingRow) {
+    if (row.source === "crm") return setProjectFor({ id: row.id, companyName: row.companyName });
+    setPreparing(row.id);
+    try {
+      setProjectFor(await api<{ id: string; companyName: string }>(`/coordination/quotations/${row.quotationId}/client`, { method: "POST" }));
+    } catch (e) {
+      toast.error((e as Error).message || "Could not prepare the client for this quotation");
+    } finally {
+      setPreparing(null);
+    }
+  }
   const { data, isLoading, isError } = useQuery({
     queryKey: ["coordination", "dashboard"],
     queryFn: () => api<Dashboard>("/coordination/dashboard"),
@@ -53,6 +87,14 @@ export default function CoordinationDashboardPage() {
   const steps = (used.length ? used : WORKFLOW_STEPS.filter((s) => ["shoot", "video_edit", "post", "ads"].includes(s.key)))
     .map((s) => data.steps.find((x) => x.key === s.key) ?? { key: s.key, label: s.label, pending: 0, inProgress: 0, done: 0 });
   const maxBdm = Math.max(1, ...data.bdmHours.map((b) => b.minutes));
+  const term = awaitingSearch.trim().toLowerCase();
+  const digits = term.replace(/\D/g, "");
+  const awaiting = term
+    ? data.awaitingProject.filter((r) =>
+        [r.companyName, r.bdmName, r.quotationNumber].some((v) => v?.toLowerCase().includes(term)) ||
+        (digits.length >= 4 && (r.phone ?? "").replace(/\D/g, "").includes(digits)))
+    : data.awaitingProject;
+  const awaitingShown = showAllAwaiting || term ? awaiting : awaiting.slice(0, AWAITING_SHOWN);
 
   return (
     <div className="page space-y-6">
@@ -65,7 +107,7 @@ export default function CoordinationDashboardPage() {
 
       <div className="grid grid-cols-2 lg:grid-cols-5 gap-4">
         <StatCard label="Won this month" value={t.wonThisMonth} sub={compactInr(t.wonValueThisMonth)} tone="green" icon={Trophy} />
-        <StatCard label="Awaiting a project" value={data.awaitingProject.length} sub="Won clients with no project" tone="amber" icon={Hourglass} />
+        <StatCard label="Awaiting a project" value={data.awaitingProject.length} sub="Won clients and accepted quotations with no project" tone="amber" icon={Hourglass} />
         <StatCard label="Active projects" value={t.activeProjects} sub={`${t.onHoldProjects} on hold · ${t.completedProjects} completed`} tone="blue" icon={FolderKanban} />
         <StatCard label="Past delivery date" value={t.overdueProjects} sub="Open projects" tone="red" icon={AlertTriangle} />
         <StatCard label="Lost this month" value={t.lostThisMonth} sub={`${t.crmClients} of ${t.clients} clients came from CRM`} tone="purple" icon={XCircle} />
@@ -117,18 +159,49 @@ export default function CoordinationDashboardPage() {
       <div className="grid lg:grid-cols-2 gap-6">
         <DataTable
           title="Won clients awaiting a project"
-          rows={data.awaitingProject}
-          empty="Every won client has a project"
+          rows={awaitingShown}
+          count={awaiting.length}
+          empty={term ? "No client matches your search" : "Every won client has a project"}
+          actions={
+            <div className="relative">
+              <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
+              <Input
+                value={awaitingSearch}
+                onChange={(e) => setAwaitingSearch(e.target.value)}
+                placeholder="Search client, BDM, phone or quotation"
+                aria-label="Search clients awaiting a project"
+                className="h-8 w-60 pl-8 text-sm"
+              />
+            </div>
+          }
+          footer={
+            !term && awaiting.length > AWAITING_SHOWN ? (
+              <tfoot>
+                <tr>
+                  <td colSpan={5} className="p-0">
+                    <button type="button" className="w-full py-2.5 text-sm font-medium text-muted-foreground hover:text-foreground" onClick={() => setShowAllAwaiting((v) => !v)}>
+                      {showAllAwaiting ? "Show fewer" : `Show all ${awaiting.length}`}
+                    </button>
+                  </td>
+                </tr>
+              </tfoot>
+            ) : undefined
+          }
           columns={[
-            { key: "companyName", label: "Client", className: "font-semibold" },
+            { key: "companyName", label: "Client", className: "font-semibold", render: (r) => (
+              <div>
+                <p>{r.companyName}</p>
+                {r.quotationNumber && <p className="text-xs font-normal text-muted-foreground">Accepted quotation {r.quotationNumber}</p>}
+              </div>
+            ) },
             { key: "wonAt", label: "Won", render: (r) => fmtDate(r.wonAt) },
             { key: "bdmName", label: "BDM" },
             { key: "dealValue", label: "Value", align: "right", render: (r) => inr(r.dealValue) },
             {
               key: "action", label: "", align: "right",
               render: (r) => (
-                <Button size="sm" onClick={() => setProjectFor({ id: r.id, companyName: r.companyName })}>
-                  <FolderPlus className="size-3.5" />Create project
+                <Button size="sm" onClick={() => createProjectFor(r)} disabled={preparing !== null}>
+                  {preparing === r.id ? <Loader2 className="size-3.5 animate-spin" /> : <FolderPlus className="size-3.5" />}Create project
                 </Button>
               ),
             },

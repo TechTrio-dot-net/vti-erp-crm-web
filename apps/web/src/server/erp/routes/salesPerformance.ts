@@ -72,10 +72,10 @@ router.get('/options', async (req, res) => {
     db.execute<{ id: string; name: string; category_id: string | null }>(sql`SELECT id, name, category_id FROM services WHERE active ORDER BY name`),
     db.execute<{ id: string; name: string }>(sql`SELECT id, name FROM categories WHERE active AND parent_id IS NULL ORDER BY name`),
   ]);
-  // Everyone who may be given a target: active staff (BDMs first)
+  // Who may be given a target: active BDMs only
   const assignable = manage
     ? (await db.execute<{ id: string; name: string; role: string }>(sql`
-        SELECT id, name, role FROM users WHERE is_active AND role NOT IN ('CLIENT') ORDER BY (role = 'SALES') DESC, name`)).rows
+        SELECT id, name, role FROM users WHERE is_active AND role = 'SALES' ORDER BY name`)).rows
     : [];
   res.json({
     data: {
