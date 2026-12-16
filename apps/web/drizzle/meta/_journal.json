@@ -225,6 +225,13 @@
       "when": 1797340000000,
       "tag": "0031_attendance_late_deductions",
       "breakpoints": true
+    },
+    {
+      "idx": 32,
+      "version": "7",
+      "when": 1797413276027,
+      "tag": "0032_sales_targets_closings",
+      "breakpoints": true
     }
   ]
 }

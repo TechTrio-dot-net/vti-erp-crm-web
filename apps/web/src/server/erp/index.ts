@@ -10,6 +10,7 @@ import leadQualityRoutes from './routes/leadQuality';
 import lookupRoutes from './routes/lookups';
 import paymentRoutes from './routes/payments';
 import quotationRoutes from './routes/quotations';
+import salesPerformanceRoutes from './routes/salesPerformance';
 
 /**
  * Quotations, pricing, payments, the service catalog and administration (roles, settings, activity
@@ -28,6 +29,7 @@ export function erpRouter(): Router {
   router.use(catalogRoutes);
   router.use(adminRoutes);
   router.use('/business-report', businessReportRoutes);
+  router.use('/sales-performance', salesPerformanceRoutes);
   router.use('/leads', leadQualityRoutes);
 
   router.use((_req, res) => {

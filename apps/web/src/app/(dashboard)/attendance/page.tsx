@@ -37,7 +37,6 @@ export default function AttendancePage() {
     q.set("tab", next);
     router.replace(`${pathname}?${q}`, { scroll: false });
   };
-  const day = params.get("date");
 
   return (
     <div className="page space-y-6">
@@ -55,15 +54,8 @@ export default function AttendancePage() {
         {data.canPunch && <TabsContent value="mine" className="mt-4"><MyAttendance userId={userId} /></TabsContent>}
         {data.canViewTeam && (
           <TabsContent value="manage" className="mt-4">
-            <ManageAttendance
-              onReviewLate={() => setTab("late")}
-              key={`${day}-${params.get("userId")}-${params.get("issues")}`}
-              initialFilters={{
-                ...(day && { from: day, to: day }),
-                ...(params.get("userId") && { userId: params.get("userId")! }),
-                ...(params.get("issues") && { issues: "1" }),
-              }}
-            />
+            {/* Reads and keeps its filters in the URL (?date=, ?from=&to=, ?userId=, ?issues=1 …) */}
+            <ManageAttendance onReviewLate={() => setTab("late")} />
           </TabsContent>
         )}
         {data.canManage && <TabsContent value="late" className="mt-4"><LateDeductions initialMonth={params.get("month")} /></TabsContent>}

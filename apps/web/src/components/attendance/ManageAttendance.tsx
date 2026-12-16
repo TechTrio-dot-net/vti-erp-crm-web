@@ -3,7 +3,9 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { AlarmClock, AlertTriangle, ArrowLeft, ChevronRight, CalendarCheck, CalendarMinus, CalendarOff, CalendarX, Plane, Plus, Save, Undo2, UserMinus } from "lucide-react";
+import { AlarmClock, AlertTriangle, ArrowLeft, ChevronLeft, ChevronRight, CalendarCheck, CalendarMinus, CalendarOff, CalendarX, Plane, Plus, Save, Undo2, UserMinus } from "lucide-react";
+import Link from "next/link";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { api } from "@/lib/api";
 import { fmtDay, today } from "@/lib/crm";
 import { RECORD_STATUSES, SOURCE_LABEL, daysText, hoursText, timeIn, timeLabel, type TeamData, type TeamRow } from "@/lib/attendance";
@@ -14,10 +16,46 @@ import { Label } from "@/components/ui/label";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { ChangeHistoryButton } from "./ChangeHistory";
 import { DayBadges } from "./MyAttendance";
+import { AttendanceDownload, type DownloadOption } from "./AttendanceDownload";
 
 type Options = { departments: Array<{ id: string; name: string }>; designations: Array<{ id: string; name: string }>; employees: Array<{ id: string; name: string }> };
 type Draft = { checkIn: string; checkOut: string; breakMinutes: string; status: string; note: string; reason: string };
-type Filters = { from: string; to: string; departmentId: string; designationId: string; userId: string; status: string; issues: string };
+type Filters = { from: string; to: string; departmentId: string; designationId: string; userId: string; status: string; issues: string; q: string };
+const FILTER_KEYS: Array<keyof Filters> = ["from", "to", "departmentId", "designationId", "userId", "status", "issues", "q"];
+
+/** Where "Back to Attendance" returns to (the overview's URL with its filters) and how far it was scrolled */
+export const RETURN_KEY = "attendance:return";
+const RESTORE_SCROLL_KEY = "attendance:restore-scroll";
+const scroller = () => document.querySelector("main") as HTMLElement | null;
+
+/** The filters a URL carries: ?from=&to= (or ?date= for one day), department, designation, employee, status, issues, search */
+function filtersFromUrl(params: URLSearchParams | null): Partial<Filters> {
+  const out: Partial<Filters> = {};
+  if (!params) return out;
+  const day = /^\d{4}-\d{2}-\d{2}$/;
+  const date = params.get("date");
+  if (date && day.test(date)) Object.assign(out, { from: date, to: date });
+  const from = params.get("from");
+  const to = params.get("to");
+  if (from && day.test(from)) Object.assign(out, { from, to: to && day.test(to) && to >= from ? to : from });
+  for (const k of ["departmentId", "designationId", "userId", "status", "q"] as const) {
+    const v = params.get(k);
+    if (v) out[k] = v.slice(0, 100);
+  }
+  if (params.get("issues") === "1") out.issues = "1";
+  return out;
+}
+const monthBounds = (month: string) => {
+  const [y, m] = month.split("-").map(Number);
+  const last = new Date(Date.UTC(y, m, 0)).toISOString().slice(0, 10);
+  const t = today();
+  return { from: `${month}-01`, to: last > t ? t : last };
+};
+const shiftMonth = (month: string, n: number) => {
+  const [y, m] = month.split("-").map(Number);
+  return new Date(Date.UTC(y, m - 1 + n, 1)).toISOString().slice(0, 7);
+};
+const monthName = (month: string) => new Date(`${month}-01T00:00:00Z`).toLocaleDateString("en-IN", { timeZone: "UTC", month: "long", year: "numeric" });
 
 const WEEKDAY = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const keyOf = (r: Pick<TeamRow, "userId" | "date">) => `${r.userId}:${r.date}`;
@@ -57,11 +95,46 @@ const STATUS_FILTERS: Array<[string, string]> = [
  * table and saves all changed rows at once; changing an existing record asks for a reason, and replacing an
  * employee's own punch asks for confirmation first.
  */
-export function ManageAttendance({ initialFilters, onReviewLate }: { initialFilters?: Partial<Filters>; onReviewLate?: () => void }) {
+export function ManageAttendance({ initialFilters, onReviewLate, employeeId }: { initialFilters?: Partial<Filters>; onReviewLate?: () => void; employeeId?: string }) {
   const queryClient = useQueryClient();
-  const [filters, setFilters] = useState<Filters>(() => ({
-    from: today(), to: today(), departmentId: "", designationId: "", userId: "", status: "", issues: "", ...initialFilters,
-  }));
+  const router = useRouter();
+  const pathname = usePathname() ?? "/attendance";
+  const search = useSearchParams();
+  // One employee's own page (/attendance/employee/[id]): their days only, a month at a time by default
+  const detail = !!employeeId;
+  const defaults = (): Filters => ({
+    from: detail ? `${today().slice(0, 7)}-01` : today(), to: today(), departmentId: "", designationId: "", userId: employeeId ?? "", status: "", issues: "", q: "",
+  });
+  const [filters, setFilters] = useState<Filters>(() => ({ ...defaults(), ...initialFilters, ...filtersFromUrl(search), ...(employeeId && { userId: employeeId }) }));
+  // The filters live in the URL, so a refresh, a shared link and "Back to Attendance" all bring the same view back
+  const written = useRef<string | null>(null);
+  const serialize = (f: Filters) => FILTER_KEYS.map((k) => (detail && k === "userId" ? "" : f[k])).join("|");
+  useEffect(() => {
+    const q = new URLSearchParams(search?.toString() ?? "");
+    q.delete("date");
+    for (const k of FILTER_KEYS) {
+      const v = detail && k === "userId" ? "" : filters[k];
+      if (v) q.set(k, v);
+      else q.delete(k);
+    }
+    const next = q.toString();
+    if (next !== (search?.toString() ?? "")) {
+      written.current = next;
+      router.replace(`${pathname}?${next}`, { scroll: false });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [filters]);
+  // A link that lands here with other filters (a notification, the browser's back button) shows them
+  useEffect(() => {
+    const cur = search?.toString() ?? "";
+    if (cur === written.current) return;
+    const fromUrl: Filters = { ...defaults(), ...filtersFromUrl(search), ...(employeeId && { userId: employeeId }) };
+    if (serialize(fromUrl) !== serialize(filters)) {
+      setFilters(fromUrl);
+      setDrafts({});
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [search]);
   const [drafts, setDrafts] = useState<Record<string, Draft>>({});
   const [confirm, setConfirm] = useState<TeamRow[] | null>(null);
   const [adding, setAdding] = useState(false);
@@ -70,13 +143,25 @@ export function ManageAttendance({ initialFilters, onReviewLate }: { initialFilt
   const listRef = useRef<HTMLElement>(null);
   // Opening an employee brings their days into view once they have loaded
   const scrollPending = useRef(false);
-  const params = new URLSearchParams(Object.entries(filters).filter(([, v]) => v)).toString();
+  const params = new URLSearchParams(Object.entries(filters).filter(([k, v]) => v && k !== "q")).toString();
   const { data, isLoading, isError, error } = useQuery({
     queryKey: ["attendance", "team", params],
     queryFn: () => api<TeamData>(`/attendance?${params}`),
     refetchInterval: 60_000,
   });
   const options = useQuery({ queryKey: ["attendance", "filter-options"], queryFn: () => api<Options>("/attendance/filter-options"), staleTime: 5 * 60_000 });
+  // Back from an employee's page: the list where it was
+  useEffect(() => {
+    if (!data || detail) return;
+    const saved = sessionStorage.getItem(RESTORE_SCROLL_KEY);
+    if (saved === null) return;
+    sessionStorage.removeItem(RESTORE_SCROLL_KEY);
+    requestAnimationFrame(() => {
+      const el = scroller();
+      if (el) el.scrollTop = Number(saved) || 0;
+      else window.scrollTo(0, Number(saved) || 0);
+    });
+  }, [data, detail]);
   useEffect(() => {
     if (!scrollPending.current || !data || !listRef.current) return;
     scrollPending.current = false;
@@ -84,6 +169,11 @@ export function ManageAttendance({ initialFilters, onReviewLate }: { initialFilt
   }, [data]);
   const canManage = !!data?.canManage;
   const rows = useMemo(() => data?.rows ?? [], [data]);
+  // The name search narrows the list on screen (the cards and downloads keep the other filters)
+  const shown = useMemo(() => {
+    const term = filters.q.trim().toLowerCase();
+    return term ? rows.filter((r) => r.name.toLowerCase().includes(term)) : rows;
+  }, [rows, filters.q]);
   const dirty = rows.filter((r) => isDirty(r, drafts[keyOf(r)]));
   const missingReason = dirty.filter((r) => r.attendanceId && !drafts[keyOf(r)]?.reason.trim());
 
@@ -93,11 +183,16 @@ export function ManageAttendance({ initialFilters, onReviewLate }: { initialFilt
   };
   // A range shows one line per employee; their name opens their days, one editable row per date
   const perEmployee = !filters.userId && filters.from !== filters.to;
+  // An employee's name opens their own page; the overview (filters, search, scroll) is kept to come back to
   const openEmployee = (r: Pick<TeamRow, "userId">) => {
-    setBack(filters);
     const single = filters.from === filters.to;
-    set({ userId: r.userId, status: "", issues: "", ...(single && { from: `${filters.from.slice(0, 7)}-01`, to: filters.to }) });
-    scrollPending.current = true;
+    const range = single ? { from: `${filters.from.slice(0, 7)}-01`, to: filters.to } : { from: filters.from, to: filters.to };
+    try {
+      sessionStorage.setItem(RETURN_KEY, JSON.stringify({ url: `${pathname}?${search?.toString() ?? ""}`, scroll: scroller()?.scrollTop ?? window.scrollY }));
+    } catch {
+      // Storage off: Back to Attendance falls back to the overview
+    }
+    router.push(`/attendance/employee/${r.userId}?${new URLSearchParams(range)}`);
   };
   const goBack = () => {
     if (back) setFilters(back);
@@ -221,12 +316,33 @@ export function ManageAttendance({ initialFilters, onReviewLate }: { initialFilt
 
   return (
     <div className="space-y-4">
+      {detail && (
+        <EmployeeHeader
+          name={selectedName ?? "Employee"}
+          sub={rows[0] ? [rows[0].designation ?? rows[0].roleLabel, rows[0].department].filter(Boolean).join(" · ") : null}
+          downloads={[
+            { key: "period", label: "This period", sub: `${fmtDay(filters.from)} – ${fmtDay(filters.to)}, one line per date`, query: { kind: "detailed", userId: employeeId, from: filters.from, to: filters.to } },
+            ...(filters.from.slice(0, 7) === filters.to.slice(0, 7) ? [] : [{ key: "month", label: "This month", sub: monthName(filters.to.slice(0, 7)), query: { kind: "detailed", userId: employeeId, month: filters.to.slice(0, 7) } }]),
+            { key: "overall", label: "Overall", sub: "Every record since joining", query: { kind: "detailed", userId: employeeId, overall: "1" } },
+            { key: "punches", label: "Punch log (this period)", sub: "Every punch, entry and correction", query: { kind: "punches", userId: employeeId, from: filters.from, to: filters.to } },
+          ]}
+        />
+      )}
       <FilterBar>
+        {detail && (
+          <div className="flex items-center gap-1">
+            <Button variant="outline" size="sm" aria-label="Previous month" onClick={() => set(monthBounds(shiftMonth(filters.from.slice(0, 7), -1)))}><ChevronLeft /></Button>
+            <span className="min-w-[8.5rem] text-center text-sm font-semibold">{monthName(filters.from.slice(0, 7))}</span>
+            <Button variant="outline" size="sm" aria-label="Next month" disabled={filters.from.slice(0, 7) >= today().slice(0, 7)} onClick={() => set(monthBounds(shiftMonth(filters.from.slice(0, 7), 1)))}><ChevronRight /></Button>
+          </div>
+        )}
         <Input type="date" className="h-9 w-40" value={filters.from} max={today()} onChange={(e) => e.target.value && set({ from: e.target.value, to: e.target.value > filters.to ? e.target.value : filters.to })} aria-label="From date" />
         <span className="text-sm text-muted-foreground">to</span>
         <Input type="date" className="h-9 w-40" value={filters.to} min={filters.from} onChange={(e) => e.target.value && set({ to: e.target.value })} aria-label="To date" />
         <Button variant="outline" size="sm" onClick={() => set({ from: today(), to: today() })}>Today</Button>
         <Button variant="outline" size="sm" onClick={() => set({ from: `${today().slice(0, 7)}-01`, to: today() })}>This month</Button>
+        {!detail && (<>
+        <Input type="search" className="h-9 w-44" placeholder="Search employee" value={filters.q} onChange={(e) => setFilters((f) => ({ ...f, q: e.target.value }))} aria-label="Search employee" />
         <select className={selectCls} value={filters.departmentId} onChange={(e) => set({ departmentId: e.target.value })} aria-label="Department">
           <option value="">All departments</option>
           {options.data?.departments.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
@@ -239,6 +355,7 @@ export function ManageAttendance({ initialFilters, onReviewLate }: { initialFilt
           <option value="">All employees</option>
           {options.data?.employees.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}
         </select>
+        </>)}
         <select className={selectCls} value={filters.status} onChange={(e) => set({ status: e.target.value })} aria-label="Status">
           {STATUS_FILTERS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
         </select>
@@ -246,11 +363,31 @@ export function ManageAttendance({ initialFilters, onReviewLate }: { initialFilt
           <input type="checkbox" checked={filters.issues === "1"} onChange={(e) => set({ issues: e.target.checked ? "1" : "" })} />
           Needs review
         </label>
-        {canManage && <Button variant="outline" className="ml-auto" onClick={() => setAdding(true)}><Plus />Add entry</Button>}
+        <div className="ml-auto flex items-center gap-2">
+          {!detail && (
+            <AttendanceDownload
+              options={[
+                { key: "detailed", label: "Detailed attendance", sub: "One line per employee per date, this period", query: { kind: "detailed", ...filterQuery(filters) } },
+                { key: "summary", label: "Employee-wise summary", sub: "Totals and attendance % per employee", query: { kind: "summary", ...filterQuery(filters) } },
+                { key: "punches", label: "Punch log", sub: "Every punch, entry and correction", query: { kind: "punches", ...filterQuery(filters) } },
+                { key: "overall", label: "Overall (all records)", sub: "Every date since the first record", query: { kind: "detailed", ...filterQuery({ ...filters, from: "", to: "" }), overall: "1" } },
+              ]}
+            />
+          )}
+          {canManage && <Button variant="outline" onClick={() => setAdding(true)}><Plus />Add entry</Button>}
+        </div>
       </FilterBar>
 
       {isLoading || !data || !s ? <LoadingBlock rows={8} /> : (
         <>
+          {detail ? (
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+            <StatCard label="Present" value={s.present} icon={CalendarCheck} tone="green" />
+            <StatCard label="Absent" value={s.absent} icon={CalendarX} tone="red" />
+            <StatCard label="Leave" value={s.leave} icon={Plane} tone="purple" />
+            <StatCard label="Late" value={s.late} icon={AlarmClock} tone="amber" />
+          </div>
+          ) : (
           <div className="grid grid-cols-2 md:grid-cols-3 2xl:grid-cols-9 gap-3">
             <StatCard label="Present" value={s.present} icon={CalendarCheck} tone="green" />
             <StatCard label="Not Punched In" value={s.notCheckedIn} icon={UserMinus} tone="amber" />
@@ -269,18 +406,19 @@ export function ManageAttendance({ initialFilters, onReviewLate }: { initialFilt
             />
             <StatCard label="Unpaid Leave" value={s.unpaidDays} sub="Days without approved leave" icon={CalendarOff} tone="red" />
           </div>
+          )}
 
           <section ref={listRef} className="card scroll-mt-4" aria-label="Daily attendance">
             <div className="flex flex-wrap items-center gap-2 px-5 py-3 border-b border-border/50">
-              {filters.userId && (
+              {filters.userId && !detail && (
                 <Button variant="ghost" size="sm" className="-ml-2" onClick={goBack}><ArrowLeft />All employees</Button>
               )}
               <p className="text-[15px] font-semibold">
                 {selectedName ? `${selectedName} · ` : ""}
                 {data.from === data.to ? `${selectedName ? "" : "Daily Attendance · "}${fmtDay(data.from)}` : `${fmtDay(data.from)} – ${fmtDay(data.to)}`}
               </p>
-              {!perEmployee && !filters.userId && <span className="badge badge-gray">{rows.length}</span>}
-              {filters.userId && rows[0] && (
+              {!perEmployee && !filters.userId && <span className="badge badge-gray">{shown.length}</span>}
+              {filters.userId && !detail && rows[0] && (
                 <span className="text-xs text-muted-foreground">
                   {[rows[0].department, rows[0].designation ?? rows[0].roleLabel].filter(Boolean).join(" · ")}
                   {rows[0].lateInMonth ? ` · late ${rows[0].lateInMonth}× this month` : ""}
@@ -296,8 +434,8 @@ export function ManageAttendance({ initialFilters, onReviewLate }: { initialFilt
                 </div>
               )}
             </div>
-            {rows.length === 0 ? <p className="py-10 text-center text-sm text-muted-foreground">No employees match</p> : perEmployee ? (
-              <EmployeeSummary rows={rows} onOpen={openEmployee} />
+            {shown.length === 0 ? <p className="py-10 text-center text-sm text-muted-foreground">{detail ? "No attendance in this period" : "No employees match"}</p> : perEmployee ? (
+              <EmployeeSummary rows={shown} onOpen={openEmployee} />
             ) : (
               <>
                 <div className="hidden xl:block">
@@ -318,7 +456,7 @@ export function ManageAttendance({ initialFilters, onReviewLate }: { initialFilt
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-border/50">
-                      {rows.map((r) => {
+                      {shown.map((r) => {
                         const d = drafts[keyOf(r)] ?? initial(r);
                         const changed = isDirty(r, drafts[keyOf(r)]);
                         const canEdit = editable(r);
@@ -362,7 +500,7 @@ export function ManageAttendance({ initialFilters, onReviewLate }: { initialFilt
                   </table>
                 </div>
                 <ul className="xl:hidden divide-y divide-border/50">
-                  {rows.map((r) => {
+                  {shown.map((r) => {
                     const d = drafts[keyOf(r)] ?? initial(r);
                     const changed = isDirty(r, drafts[keyOf(r)]);
                     const canEdit = editable(r);
@@ -624,5 +762,50 @@ function EmployeeSummary({ rows, onOpen }: { rows: TeamRow[]; onOpen: (r: Pick<T
         ))}
       </ul>
     </>
+  );
+}
+
+/** The filters the downloads use (the name search only narrows the screen) */
+function filterQuery(f: Filters): Record<string, string> {
+  const q: Record<string, string> = {};
+  for (const k of ["from", "to", "departmentId", "designationId", "userId", "status", "issues"] as const) if (f[k]) q[k] = f[k];
+  return q;
+}
+
+/** Back to Attendance (the overview as it was left), the employee's name and the downloads */
+function EmployeeHeader({ name, sub, downloads }: { name: string; sub: string | null; downloads: DownloadOption[] }) {
+  const router = useRouter();
+  const fallback = "/attendance?tab=manage";
+  const goBack = (e: React.MouseEvent) => {
+    e.preventDefault();
+    let target = fallback;
+    try {
+      const saved = JSON.parse(sessionStorage.getItem(RETURN_KEY) ?? "null") as { url?: string; scroll?: number } | null;
+      // Only ever back into Attendance
+      if (saved?.url && /^\/attendance(\?|$)/.test(saved.url)) target = saved.url;
+      if (typeof saved?.scroll === "number") sessionStorage.setItem(RESTORE_SCROLL_KEY, String(saved.scroll));
+    } catch {
+      // Nothing saved (a direct link): the overview
+    }
+    router.push(target);
+  };
+  return (
+    <div className="space-y-3">
+      <Link href={fallback} onClick={goBack} className="inline-flex items-center gap-1.5 text-sm font-medium text-muted-foreground hover:text-foreground">
+        <ArrowLeft className="size-4" />Back to Attendance
+      </Link>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-3 min-w-0">
+          <span className="grid size-11 shrink-0 place-items-center rounded-full bg-primary text-primary-foreground font-semibold">
+            {name.split(/\s+/).map((w) => w[0]).slice(0, 2).join("").toUpperCase()}
+          </span>
+          <div className="min-w-0">
+            <h2 className="text-lg font-semibold tracking-tight truncate">Employee Attendance — {name}</h2>
+            {sub && <p className="text-sm text-muted-foreground">{sub}</p>}
+          </div>
+        </div>
+        <AttendanceDownload options={downloads} />
+      </div>
+    </div>
   );
 }

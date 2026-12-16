@@ -7,12 +7,15 @@ import { HttpError, isUuid, sendError } from '../lib/http';
 import { addDays, isDateString, todayLocal } from '../lib/crm';
 import { COORDINATOR_ROLES, PRODUCTION_ROLE_LABELS } from '../../lib/production';
 import { unpaidLeave } from '../services/leave';
+import { csv } from '../services/businessReport/xlsx';
+import { logActivity } from '../erp/activity';
 import {
   STATUSES,
   attendanceAccess,
   attendancePolicy,
   changesFor,
   evaluateDay,
+  zonedTime,
   offDays,
   punchIn,
   punchOut,
@@ -66,7 +69,7 @@ const MAX_RANGE_DAYS = 62;
 const POPUP_TYPES = ['attendance-corrected', 'attendance-entered', 'attendance-punch-out-reminder', 'attendance-missing-punch-out', 'attendance-discrepancy', 'attendance-review', 'attendance-late-deduction'];
 
 /** ?month=YYYY-MM or ?from=&to= (default: this month so far) */
-function period(query: AuthRequest['query']): { from: string; to: string } {
+function period(query: AuthRequest['query'], maxDays = MAX_RANGE_DAYS): { from: string; to: string } {
   const today = todayLocal();
   if (typeof query.month === 'string' && /^\d{4}-(0[1-9]|1[0-2])$/.test(query.month)) {
     const from = `${query.month}-01`;
@@ -76,7 +79,7 @@ function period(query: AuthRequest['query']): { from: string; to: string } {
   const from = isDateString(query.from) ? query.from : `${today.slice(0, 7)}-01`;
   const to = isDateString(query.to) ? query.to : isDateString(query.from) ? from : today;
   if (from > to) throw new HttpError(400, 'The start date is after the end date');
-  if (addDays(from, MAX_RANGE_DAYS) < to) throw new HttpError(400, 'Choose at most two months');
+  if (addDays(from, maxDays) < to) throw new HttpError(400, maxDays === MAX_RANGE_DAYS ? 'Choose at most two months' : 'Choose a shorter period');
   return { from, to };
 }
 
@@ -236,88 +239,11 @@ router.get(
     const access = req.access;
     if (!access.viewTeam) throw new HttpError(403, 'You can see only your own attendance');
     const today = todayLocal();
-    const now = new Date();
     const from = isDateString(req.query.from) ? req.query.from : today;
     const to = isDateString(req.query.to) ? req.query.to : from;
     if (from > to) throw new HttpError(400, 'The start date is after the end date');
     if (addDays(from, MAX_RANGE_DAYS) < to) throw new HttpError(400, 'Choose at most two months');
-    const str = (v: unknown) => (typeof v === 'string' && v ? v : null);
-    const role = str(req.query.role);
-    const userId = isUuid(req.query.userId) ? req.query.userId : null;
-    const departmentId = isUuid(req.query.departmentId) ? req.query.departmentId : null;
-    const designationId = isUuid(req.query.designationId) ? req.query.designationId : null;
-    const statusFilter = str(req.query.status);
-    const issuesOnly = req.query.issues === '1';
-    // Coordination without wider access sees production staff only (as before)
-    const productionOnly = COORDINATOR_ROLES.includes(access.role) && !access.manage;
-    const productionRoles = Object.keys(PRODUCTION_ROLE_LABELS);
-
-    const { rows } = await db.execute<Record<string, unknown>>(sql`
-      SELECT u.id AS "userId", u.name, u.username, u.role, d.day::date::text AS date,
-        dep.id AS "departmentId", dep.name AS department, des.id AS "designationId", des.name AS designation,
-        a.id AS "attendanceId", a.status, a.check_in_at AS "checkInAt", a.check_out_at AS "checkOutAt",
-        a.check_in_source AS "checkInSource", a.check_out_source AS "checkOutSource", a.break_minutes AS "breakMinutes",
-        a.note, a.updated_at AS "updatedAt", ub.name AS "updatedByName",
-        lt.name AS "leaveType", la.is_paid AS "leavePaid", la.half_day_session AS "halfDaySession",
-        EXISTS (SELECT 1 FROM bdm_leaves l WHERE l.user_id = u.id AND d.day BETWEEN l.from_date AND l.to_date) AS "onLeaveRegister",
-        EXISTS (SELECT 1 FROM attendance_changes c WHERE c.attendance_id = a.id AND c.action = 'HR_CORRECTION') AS corrected
-      FROM users u
-      CROSS JOIN generate_series(${from}::date, ${to}::date, interval '1 day') AS d(day)
-      LEFT JOIN employees e ON e.user_id = u.id
-      LEFT JOIN departments dep ON dep.id = e.department_id
-      LEFT JOIN designations des ON des.id = e.designation_id
-      LEFT JOIN attendance a ON a.user_id = u.id AND a.date = d.day::date
-      LEFT JOIN users ub ON ub.id = a.updated_by
-      LEFT JOIN leave_applications la ON la.id = a.leave_application_id
-      LEFT JOIN leave_types lt ON lt.id = la.leave_type_id
-      WHERE u.is_active AND u.role <> 'CLIENT'
-        AND ${visibleEmployees(access, productionOnly, productionRoles)}
-        AND ${keepsAttendance}
-        ${role ? sql`AND u.role = ${role}` : sql``}
-        ${userId ? sql`AND u.id = ${userId}` : sql``}
-        ${departmentId ? sql`AND e.department_id = ${departmentId}` : sql``}
-        ${designationId ? sql`AND e.designation_id = ${designationId}` : sql``}
-      ORDER BY d.day DESC, u.name
-      LIMIT 5000`);
-
-    const offs = await offDays(from, to);
-    const unpaid = new Map(
-      (await unpaidLeave({ from, to, userIds: [...new Set(rows.map((r) => r.userId as string))] })).map((d) => [`${d.userId}:${d.date}`, d])
-    );
-    const policy = await attendancePolicy();
-    const date = (v: unknown) => (v ? new Date(v as string) : null);
-    const userIds = [...new Set(rows.map((r) => r.userId as string))];
-    const marks = await lateTallies(userIds, from, to < today ? to : today, policy);
-    const decided = await decidedDeductions(userIds, monthsBetween(from, to));
-    let out = rows.map((r) => {
-      const row = r.attendanceId
-        ? { status: r.status as Row['status'], checkInAt: date(r.checkInAt), checkOutAt: date(r.checkOutAt), breakMinutes: Number(r.breakMinutes ?? 0) }
-        : null;
-      const figures = evaluateDay(row, { date: r.date as string, today, now, offDay: offs.get(r.date as string) ?? null, onLeaveRegister: !!r.onLeaveRegister }, policy);
-      const key = `${r.userId as string}:${r.date as string}`;
-      if (marks.deductionDays.has(key)) figures.flags.push('LATE_DEDUCTION');
-      const tally = marks.tallies.get(`${r.userId as string}:${(r.date as string).slice(0, 7)}`);
-      return {
-        ...r,
-        roleLabel: PRODUCTION_ROLE_LABELS[r.role as string] ?? (r.role as string).replace(/_/g, ' '),
-        // Kept for older screens: the day as it shows
-        status: figures.dayStatus === 'NOT_PUNCHED_IN' ? 'NOT_CHECKED_IN' : figures.dayStatus,
-        recordedStatus: (r.status as string | null) ?? null,
-        ...figures,
-        // The break as recorded (figures.breakMinutes is what was taken off the hours)
-        breakMinutes: Number(r.breakMinutes ?? 0),
-        workingMinutes: figures.netMinutes,
-        unpaidDays: unpaid.get(key)?.days ?? 0,
-        unpaidReason: unpaid.get(key)?.reason ?? null,
-        // This employee's late arrivals and deducted days in this row's month so far
-        lateInMonth: tally?.late ?? 0,
-        lateDeductionDays: tally?.deductionDays ?? 0,
-        // Still waiting for HR to approve or waive
-        lateDeductionPending: Math.max(0, (tally?.deductionDays ?? 0) - (decided.get(`${r.userId as string}:${(r.date as string).slice(0, 7)}`)?.approved ?? 0) - (decided.get(`${r.userId as string}:${(r.date as string).slice(0, 7)}`)?.waived ?? 0)),
-      };
-    });
-    if (statusFilter) out = out.filter((r) => r.dayStatus === statusFilter || r.flags.includes(statusFilter as never));
-    if (issuesOnly) out = out.filter((r) => r.flags.some((f) => f === 'MISSING_PUNCH_IN' || f === 'MISSING_PUNCH_OUT' || f === 'PUNCH_ON_LEAVE'));
+    const { out, marks, decided } = await teamDays(access, { ...teamFilters(req.query), from, to }, { limit: 5000 });
     const summary = {
       present: out.filter((r) => r.dayStatus === 'PRESENT' || r.dayStatus === 'WORKING' || r.dayStatus === 'HALF_DAY' || r.dayStatus === 'MISSING_PUNCH_OUT' || r.dayStatus === 'MISSING_PUNCH_IN').length,
       absent: out.filter((r) => r.dayStatus === 'ABSENT').length,
@@ -328,10 +254,10 @@ router.get(
       discrepancies: out.filter((r) => r.flags.includes('PUNCH_ON_LEAVE')).length,
       unpaidDays: Math.round(out.reduce((n, r) => n + r.unpaidDays, 0) * 10) / 10,
       // Days deducted for late arrivals, per the employees shown, over the months the period touches
-      lateDeductionDays: sumTallies(marks.tallies, [...new Set(out.map((r) => (r as Record<string, unknown>).userId as string))], from, to).deductionDays,
+      lateDeductionDays: sumTallies(marks.tallies, [...new Set(out.map((r) => r.userId))], from, to).deductionDays,
       // Days due for late arrivals that HR hasn't approved or waived yet
       lateDeductionsPending: (() => {
-        const shown = new Set(out.map((r) => (r as Record<string, unknown>).userId as string));
+        const shown = new Set(out.map((r) => r.userId));
         let n = 0;
         for (const [key, t] of marks.tallies) {
           if (!shown.has(key.slice(0, 36))) continue;
@@ -344,6 +270,106 @@ router.get(
     res.json({ from, to, rows: out, summary, canManage: access.manage, statuses: STATUSES });
   })
 );
+
+type TeamFilters = { from: string; to: string; role: string | null; userId: string | null; departmentId: string | null; designationId: string | null; status: string | null; issues: boolean };
+
+function teamFilters(query: AuthRequest['query']): Omit<TeamFilters, 'from' | 'to'> {
+  const str = (v: unknown) => (typeof v === 'string' && v ? v : null);
+  return {
+    role: str(query.role),
+    userId: isUuid(query.userId) ? query.userId : null,
+    departmentId: isUuid(query.departmentId) ? query.departmentId : null,
+    designationId: isUuid(query.designationId) ? query.designationId : null,
+    status: str(query.status),
+    issues: query.issues === '1',
+  };
+}
+
+/**
+ * Every visible employee's days in a period, worked out like the screens show them: punches and where they came
+ * from, break, hours, status and flags, leave, late arrivals. With fromJoining (the exports) an employee's days start
+ * on their joining date, so the days before they joined never count as absent.
+ */
+async function teamDays(access: AttendanceAccess, f: TeamFilters, opts: { limit: number; fromJoining?: boolean }) {
+  const today = todayLocal();
+  const now = new Date();
+  const { from, to } = f;
+  // Coordination without wider access sees production staff only (as before)
+  const productionOnly = COORDINATOR_ROLES.includes(access.role) && !access.manage;
+  const productionRoles = Object.keys(PRODUCTION_ROLE_LABELS);
+
+  const { rows } = await db.execute<Record<string, unknown>>(sql`
+    SELECT u.id AS "userId", u.name, u.username, u.role, d.day::date::text AS date,
+      e.employee_code AS "employeeCode",
+      dep.id AS "departmentId", dep.name AS department, des.id AS "designationId", des.name AS designation,
+      a.id AS "attendanceId", a.status, a.check_in_at AS "checkInAt", a.check_out_at AS "checkOutAt",
+      a.check_in_source AS "checkInSource", a.check_out_source AS "checkOutSource", a.break_minutes AS "breakMinutes",
+      a.note, a.updated_at AS "updatedAt", ub.name AS "updatedByName",
+      lt.name AS "leaveType", la.is_paid AS "leavePaid", la.half_day_session AS "halfDaySession",
+      EXISTS (SELECT 1 FROM bdm_leaves l WHERE l.user_id = u.id AND d.day BETWEEN l.from_date AND l.to_date) AS "onLeaveRegister",
+      EXISTS (SELECT 1 FROM attendance_changes c WHERE c.attendance_id = a.id AND c.action = 'HR_CORRECTION') AS corrected
+    FROM users u
+    CROSS JOIN generate_series(${from}::date, ${to}::date, interval '1 day') AS d(day)
+    LEFT JOIN employees e ON e.user_id = u.id
+    LEFT JOIN departments dep ON dep.id = e.department_id
+    LEFT JOIN designations des ON des.id = e.designation_id
+    LEFT JOIN attendance a ON a.user_id = u.id AND a.date = d.day::date
+    LEFT JOIN users ub ON ub.id = a.updated_by
+    LEFT JOIN leave_applications la ON la.id = a.leave_application_id
+    LEFT JOIN leave_types lt ON lt.id = la.leave_type_id
+    WHERE u.is_active AND u.role <> 'CLIENT'
+      AND ${visibleEmployees(access, productionOnly, productionRoles)}
+      AND ${keepsAttendance}
+      ${f.role ? sql`AND u.role = ${f.role}` : sql``}
+      ${f.userId ? sql`AND u.id = ${f.userId}` : sql``}
+      ${f.departmentId ? sql`AND e.department_id = ${f.departmentId}` : sql``}
+      ${f.designationId ? sql`AND e.designation_id = ${f.designationId}` : sql``}
+      ${opts.fromJoining ? sql`AND (a.id IS NOT NULL OR d.day::date >= COALESCE(e.joining_date, u.created_at::date))` : sql``}
+    ORDER BY d.day DESC, u.name
+    LIMIT ${opts.limit}`);
+
+  const offs = await offDays(from, to);
+  const unpaid = new Map(
+    (await unpaidLeave({ from, to, userIds: [...new Set(rows.map((r) => r.userId as string))] })).map((d) => [`${d.userId}:${d.date}`, d])
+  );
+  const policy = await attendancePolicy();
+  const date = (v: unknown) => (v ? new Date(v as string) : null);
+  const userIds = [...new Set(rows.map((r) => r.userId as string))];
+  const marks = await lateTallies(userIds, from, to < today ? to : today, policy);
+  const decided = await decidedDeductions(userIds, monthsBetween(from, to));
+  let out = rows.map((r) => {
+    const row = r.attendanceId
+      ? { status: r.status as Row['status'], checkInAt: date(r.checkInAt), checkOutAt: date(r.checkOutAt), breakMinutes: Number(r.breakMinutes ?? 0) }
+      : null;
+    const figures = evaluateDay(row, { date: r.date as string, today, now, offDay: offs.get(r.date as string) ?? null, onLeaveRegister: !!r.onLeaveRegister }, policy);
+    const key = `${r.userId as string}:${r.date as string}`;
+    if (marks.deductionDays.has(key)) figures.flags.push('LATE_DEDUCTION');
+    const tally = marks.tallies.get(`${r.userId as string}:${(r.date as string).slice(0, 7)}`);
+    return {
+      ...r,
+      userId: r.userId as string,
+      date: r.date as string,
+      roleLabel: PRODUCTION_ROLE_LABELS[r.role as string] ?? (r.role as string).replace(/_/g, ' '),
+      // Kept for older screens: the day as it shows
+      status: figures.dayStatus === 'NOT_PUNCHED_IN' ? 'NOT_CHECKED_IN' : figures.dayStatus,
+      recordedStatus: (r.status as string | null) ?? null,
+      ...figures,
+      // The break as recorded (figures.breakMinutes is what was taken off the hours)
+      breakMinutes: Number(r.breakMinutes ?? 0),
+      workingMinutes: figures.netMinutes,
+      unpaidDays: unpaid.get(key)?.days ?? 0,
+      unpaidReason: unpaid.get(key)?.reason ?? null,
+      // This employee's late arrivals and deducted days in this row's month so far
+      lateInMonth: tally?.late ?? 0,
+      lateDeductionDays: tally?.deductionDays ?? 0,
+      // Still waiting for HR to approve or waive
+      lateDeductionPending: Math.max(0, (tally?.deductionDays ?? 0) - (decided.get(`${r.userId as string}:${(r.date as string).slice(0, 7)}`)?.approved ?? 0) - (decided.get(`${r.userId as string}:${(r.date as string).slice(0, 7)}`)?.waived ?? 0)),
+    };
+  });
+  if (f.status) out = out.filter((r) => r.dayStatus === f.status || r.flags.includes(f.status as never));
+  if (f.issues) out = out.filter((r) => r.flags.some((fl) => fl === 'MISSING_PUNCH_IN' || fl === 'MISSING_PUNCH_OUT' || fl === 'PUNCH_ON_LEAVE'));
+  return { out: out as Array<(typeof out)[number] & Record<string, unknown>>, marks, decided, truncated: rows.length >= opts.limit };
+}
 
 /** Departments, designations and the employees the viewer may see, for the filters and the entry form */
 router.get(
@@ -360,6 +386,160 @@ router.get(
         ORDER BY u.name`),
     ]);
     res.json({ departments: deps.rows, designations: desigs.rows, employees: people.rows });
+  })
+);
+
+// ─── CSV downloads ───────────────────────────────────────────────────────────────────────────────────────────────
+
+const STATUS_TEXT: Record<string, string> = {
+  PRESENT: 'Present', WORKING: 'Working', ABSENT: 'Absent', HALF_DAY: 'Half Day', LEAVE: 'Leave', WEEKLY_OFF: 'Weekly Off', HOLIDAY: 'Holiday',
+  NOT_PUNCHED_IN: 'Not Punched In', MISSING_PUNCH_IN: 'Missing Punch In', MISSING_PUNCH_OUT: 'Missing Punch Out',
+};
+const SOURCE_TEXT: Record<string, string> = { SELF: 'Self punch', BIOMETRIC_HR: 'Biometric (HR)', CORRECTION: 'HR correction' };
+const ACTION_TEXT: Record<string, string> = { PUNCH_IN: 'Punch in', PUNCH_OUT: 'Punch out', HR_ENTRY: 'HR entry', HR_CORRECTION: 'HR correction' };
+const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+const MAX_EXPORT_ROWS = 250_000;
+const hours = (minutes: number) => Math.round((minutes / 60) * 100) / 100;
+const time = (v: unknown) => (v ? zonedTime(new Date(v as string)) : '');
+const fileSlug = (name: string) => name.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'employee';
+const PRESENT_STATUSES = ['PRESENT', 'WORKING', 'MISSING_PUNCH_IN', 'MISSING_PUNCH_OUT'];
+
+/**
+ * Attendance as CSV (UTF-8 with BOM, office time): ?kind=detailed (one line per employee per date), summary (one line
+ * per employee) or punches (every punch, entry and correction). Period: ?month=YYYY-MM, ?from=&to=, or ?overall=1
+ * (from the first record). Filters as the team screen. Everyone may download their own; managers their team; HR,
+ * Admin and Super Admin everyone. Future days are left out, and weekly offs and holidays never count as absent.
+ */
+router.get(
+  '/export',
+  handle('Failed to prepare the attendance download', async (req, res) => {
+    const access = req.access;
+    const q = req.query;
+    const kind = q.kind === 'summary' || q.kind === 'punches' ? q.kind : 'detailed';
+    const filters = teamFilters(q);
+    // Without team access the only attendance anyone downloads is their own
+    if (!access.viewTeam) {
+      if (filters.userId && filters.userId !== access.userId) throw new HttpError(403, 'You can download only your own attendance');
+      filters.userId = access.userId;
+      filters.departmentId = filters.designationId = filters.role = null;
+    } else if (filters.userId && filters.userId !== access.userId && !access.viewAll) {
+      const { rows } = await db.execute(sql`SELECT 1 FROM users u WHERE u.id = ${filters.userId} AND ${visibleEmployees(access, false, [])}`);
+      if (!rows.length) throw new HttpError(403, 'This employee is not in your team');
+    }
+
+    const today = todayLocal();
+    const overall = q.overall === '1' || q.overall === 'true';
+    let from: string;
+    let to: string;
+    let key: string;
+    if (overall) {
+      const { rows } = await db.execute<{ first: string | null }>(sql`
+        SELECT LEAST(
+          (SELECT min(a.date)::text FROM attendance a ${filters.userId ? sql`WHERE a.user_id = ${filters.userId}` : sql``}),
+          (SELECT min(e.joining_date)::text FROM employees e ${filters.userId ? sql`WHERE e.user_id = ${filters.userId}` : sql``})) AS first`);
+      from = rows[0]?.first ?? `${today.slice(0, 7)}-01`;
+      to = today;
+      key = 'overall';
+    } else {
+      ({ from, to } = period(q.month ? q : { ...q, from: q.from ?? `${today.slice(0, 7)}-01`, to: q.to ?? today }, 3660));
+      key = typeof q.month === 'string' && /^\d{4}-\d{2}$/.test(q.month) ? q.month : from === to ? from : `${from}-to-${to}`;
+    }
+    if (from > today) throw new HttpError(400, 'There is no attendance in the future yet');
+    if (to > today) to = today;
+
+    let person: string | null = null;
+    if (filters.userId) {
+      const { rows } = await db.execute<{ name: string }>(sql`SELECT name FROM users WHERE id = ${filters.userId}`);
+      person = rows[0]?.name ?? null;
+    }
+    const subject = person ? fileSlug(person) : kind === 'summary' ? 'summary' : kind === 'punches' ? 'punch-log' : 'overall';
+    const prefix = person && kind !== 'detailed' ? `${kind === 'summary' ? 'summary' : 'punch-log'}-` : '';
+    const filename = subject === key ? `attendance-${key}.csv` : `attendance-${prefix}${subject}-${key}.csv`;
+
+    let body: string;
+    let count = 0;
+    if (kind === 'punches') {
+      const productionOnly = COORDINATOR_ROLES.includes(access.role) && !access.manage;
+      const { rows } = await db.execute<Record<string, unknown>>(sql`
+        SELECT u.name, e.employee_code AS code, dep.name AS department, c.date::text AS date, c.action, c.source, c.before, c.after, c.reason,
+          cb.name AS "changedBy", c.created_at AS at
+        FROM attendance_changes c
+        JOIN users u ON u.id = c.user_id
+        LEFT JOIN employees e ON e.user_id = u.id
+        LEFT JOIN departments dep ON dep.id = e.department_id
+        LEFT JOIN users cb ON cb.id = c.changed_by
+        WHERE c.date BETWEEN ${from}::date AND ${to}::date
+          AND ${visibleEmployees(access, productionOnly, Object.keys(PRODUCTION_ROLE_LABELS))}
+          ${filters.userId ? sql`AND u.id = ${filters.userId}` : sql``}
+          ${filters.departmentId ? sql`AND e.department_id = ${filters.departmentId}` : sql``}
+          ${filters.designationId ? sql`AND e.designation_id = ${filters.designationId}` : sql``}
+        ORDER BY c.date DESC, u.name, c.created_at
+        LIMIT ${MAX_EXPORT_ROWS}`);
+      const snap = (v: unknown, field: 'checkInAt' | 'checkOutAt') => time((v as Record<string, unknown> | null)?.[field]);
+      body = csv([
+        ['Employee ID', 'Employee Name', 'Department', 'Date', 'Action', 'Source', 'Punch In Before', 'Punch Out Before', 'Punch In After', 'Punch Out After', 'Status After', 'Changed By', 'Reason', 'Recorded At'],
+        ...rows.map((r) => [
+          r.code as string | null, r.name as string, r.department as string | null, r.date as string, ACTION_TEXT[r.action as string] ?? (r.action as string),
+          SOURCE_TEXT[r.source as string] ?? (r.source as string | null), snap(r.before, 'checkInAt'), snap(r.before, 'checkOutAt'),
+          snap(r.after, 'checkInAt'), snap(r.after, 'checkOutAt'), STATUS_TEXT[(r.after as Record<string, string> | null)?.status ?? ''] ?? '',
+          r.changedBy as string | null, r.reason as string | null,
+          new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Kolkata', dateStyle: 'short', timeStyle: 'short' }).format(new Date(r.at as string)),
+        ]),
+      ]);
+      count = rows.length;
+    } else {
+      const { out, truncated } = await teamDays(access, { ...filters, from, to }, { limit: MAX_EXPORT_ROWS, fromJoining: true });
+      if (truncated) throw new HttpError(400, 'That is too much attendance for one file: choose a shorter period or a department');
+      if (kind === 'detailed') {
+        const sorted = [...out].sort((a, b) => (a.name as string).localeCompare(b.name as string) || a.date.localeCompare(b.date));
+        body = csv([
+          ['Employee ID', 'Employee Name', 'Department', 'Designation / Role', 'Date', 'Day', 'Punch In', 'Punch Out', 'Total Working Hours', 'Break (min)',
+            'Late Arrival (min)', 'Early Departure (min)', 'Overtime (hours)', 'Status', 'Leave Type', 'Attendance Source', 'HR Remarks'],
+          ...sorted.map((r) => {
+            const sources = [...new Set([r.checkInSource, r.checkOutSource].filter(Boolean) as string[])].map((x) => SOURCE_TEXT[x] ?? x).join(' / ');
+            return [
+              r.employeeCode as string | null, r.name as string, r.department as string | null, (r.designation as string | null) ?? r.roleLabel,
+              r.date, WEEKDAYS[new Date(`${r.date}T00:00:00Z`).getUTCDay()], time(r.checkInAt), time(r.checkOutAt),
+              r.checkInAt ? hours(r.netMinutes) : 0, r.breakMinutes, r.lateMinutes, r.earlyMinutes, hours(r.overtimeMinutes),
+              STATUS_TEXT[r.dayStatus] ?? r.dayStatus, (r.leaveType as string | null) ?? (r.dayStatus === 'LEAVE' ? 'Leave' : ''), sources, (r.note as string | null) ?? '',
+            ];
+          }),
+        ]);
+        count = sorted.length;
+      } else {
+        type Totals = { name: string; department: string | null; working: number; present: number; absent: number; leave: number; half: number; late: number; minutes: number; overtime: number };
+        const by = new Map<string, Totals>();
+        for (const r of out) {
+          const t = by.get(r.userId) ?? { name: r.name as string, department: (r.department as string | null) ?? null, working: 0, present: 0, absent: 0, leave: 0, half: 0, late: 0, minutes: 0, overtime: 0 };
+          // A working day: not a weekly off or holiday, and over (today counts once punched in)
+          const off = r.dayStatus === 'WEEKLY_OFF' || r.dayStatus === 'HOLIDAY' || r.dayStatus === 'NOT_PUNCHED_IN';
+          if (!off) t.working += 1;
+          if (PRESENT_STATUSES.includes(r.dayStatus)) t.present += 1;
+          if (r.dayStatus === 'ABSENT') t.absent += 1;
+          if (r.dayStatus === 'LEAVE') t.leave += 1;
+          if (r.dayStatus === 'HALF_DAY') t.half += 1;
+          if (r.flags.includes('LATE')) t.late += 1;
+          t.minutes += r.netMinutes;
+          t.overtime += r.overtimeMinutes;
+          by.set(r.userId, t);
+        }
+        const list = [...by.values()].sort((a, b) => a.name.localeCompare(b.name));
+        body = csv([
+          ['Employee Name', 'Department', 'Total Working Days', 'Present', 'Absent', 'Leave', 'Half Days', 'Late Arrivals', 'Total Working Hours', 'Total Overtime (hours)', 'Attendance %'],
+          ...list.map((t) => [
+            t.name, t.department, t.working, t.present, t.absent, t.leave, t.half, t.late, hours(t.minutes), hours(t.overtime),
+            // Present days and half of each half day, over the working days (blank when there were none)
+            t.working ? Math.round(((t.present + t.half * 0.5) / t.working) * 10000) / 100 : null,
+          ]),
+        ]);
+        count = list.length;
+      }
+    }
+    await logActivity(req, 'exported', `Attendance ${kind} CSV downloaded (${from} to ${to})`, null, { kind, from, to, userId: filters.userId, rows: count });
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    res.setHeader('Cache-Control', 'no-store');
+    res.send(body);
   })
 );
 

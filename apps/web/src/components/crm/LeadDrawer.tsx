@@ -98,6 +98,9 @@ function LeadDrawerBody({ leadId, onClose, backTo }: { leadId: string; onClose: 
   const [note, setNote] = useState("");
   const [nextAt, setNextAt] = useState("");
   const [value, setValue] = useState("");
+  // Won without a quotation: the service sold and whether it is paid (Business Reports count the closing)
+  const [winService, setWinService] = useState("");
+  const [winPayment, setWinPayment] = useState("");
   const [lostReason, setLostReason] = useState(LOST_REASONS[0]);
   const [editing, setEditing] = useState(false);
   const [form, setForm] = useState<Record<string, string>>({});
@@ -108,7 +111,7 @@ function LeadDrawerBody({ leadId, onClose, backTo }: { leadId: string; onClose: 
     mutationFn: (body: object) => api(`/crm/leads/${leadId}/followups`, { method: "POST", body: JSON.stringify(body) }),
     onSuccess: () => {
       toast.success("Follow-up saved");
-      setOutcome(""); setNote(""); setNextAt(""); setValue("");
+      setOutcome(""); setNote(""); setNextAt(""); setValue(""); setWinService(""); setWinPayment("");
       refresh();
     },
   });
@@ -307,7 +310,15 @@ function LeadDrawerBody({ leadId, onClose, backTo }: { leadId: string; onClose: 
               onSubmit={(e) => {
                 e.preventDefault();
                 if (!outcome) { toast.error("Choose the call outcome"); return; }
+                // A deal won without an accepted quotation needs its final amount and service (the API checks too)
+                const quoted = (leadQuotations ?? []).some((q) => q.status === "accepted");
+                if (needsValue && lead.stage !== "WON" && !quoted) {
+                  if (!(Number(value || lead.estimatedValue || 0) > 0)) { toast.error("Enter the final closing amount"); return; }
+                  if (!(winService || lead.serviceId)) { toast.error("Choose the service purchased"); return; }
+                }
                 followupMutation.mutate({
+                  serviceId: needsValue ? (winService || undefined) : undefined,
+                  paymentStatus: needsValue ? (winPayment || undefined) : undefined,
                   outcome,
                   note: note || undefined,
                   nextFollowupAt: !needsValue && !needsReason && !autoSchedules && nextAt ? new Date(nextAt).toISOString() : undefined,
@@ -332,8 +343,21 @@ function LeadDrawerBody({ leadId, onClose, backTo }: { leadId: string; onClose: 
               <textarea rows={3} value={note} onChange={(e) => setNote(e.target.value)} placeholder="What did the customer say?" className={textareaCls} />
               {needsValue && (
                 <div className="space-y-1.5">
-                  <Label>Deal value (₹)</Label>
+                  <Label>Final closing amount (₹, excl. GST) *</Label>
                   <Input type="number" min={0} value={value} onChange={(e) => setValue(e.target.value)} placeholder={lead.estimatedValue ? String(lead.estimatedValue) : "0"} />
+                  <Label>Service purchased *</Label>
+                  <select value={winService || lead.serviceId || ""} onChange={(e) => setWinService(e.target.value)} className={`${selectCls} w-full`} aria-label="Service purchased">
+                    <option value="">Choose the service</option>
+                    {services?.filter((s) => s.active).map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+                  </select>
+                  <Label>Payment status</Label>
+                  <select value={winPayment} onChange={(e) => setWinPayment(e.target.value)} className={`${selectCls} w-full`} aria-label="Payment status">
+                    <option value="">Not recorded</option>
+                    <option value="paid">Paid</option>
+                    <option value="partial">Partially paid</option>
+                    <option value="unpaid">Unpaid</option>
+                  </select>
+                  <p className="text-xs text-muted-foreground">Required when the client confirmed without an accepted quotation. Your note above is saved as the closing remarks.</p>
                 </div>
               )}
               {needsReason && (

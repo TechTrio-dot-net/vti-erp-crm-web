@@ -6,7 +6,7 @@ import { useQuery } from "@tanstack/react-query";
 import { ArrowRight, CalendarDays, Inbox } from "lucide-react";
 import { api } from "@/lib/api";
 import { useAuthStore } from "@/store/auth";
-import { durationText, leaveDates, useCanApproveLeave, useLeaveMe, type LeaveApplication } from "@/lib/leave";
+import { durationText, leaveDates, takesPersonalLeave, useCanApproveLeave, useLeaveMe, type LeaveApplication } from "@/lib/leave";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ApplyLeaveButton } from "./ApplyLeaveDialog";
 import { LeaveActionDialog, type LeaveAction } from "./LeaveActionDialog";
@@ -67,8 +67,9 @@ export function PendingLeaveRequests({ limit = 5 }: { limit?: number }) {
 /** Apply for Leave plus the employee's own leave at a glance, for every staff dashboard */
 export function MyLeaveCard() {
   const role = useAuthStore((s) => s.user?.role);
-  const { data, isLoading } = useLeaveMe(role !== "CLIENT");
-  if (role === "CLIENT") return null;
+  const { data, isLoading } = useLeaveMe(takesPersonalLeave(role));
+  // Clients, Super Admin and Admin have no personal leave
+  if (!takesPersonalLeave(role)) return null;
   return (
     <section className="card p-4 flex flex-wrap items-center gap-4" aria-label="My leave">
       <div className="icon-chip size-10 icon-chip-purple"><CalendarDays className="size-5" /></div>

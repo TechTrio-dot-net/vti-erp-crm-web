@@ -67,6 +67,8 @@ export const PERMISSIONS: Record<string, [string, string]> = {
   // Scheduling the end-of-day snapshot is Super Admin only and has no slug.
   'business_report.view_all': ['View the company-wide Daily Business Report', 'reports'],
   'business_report.view_own': ['View their own Daily Business Report', 'reports'],
+  // Assign and change BDM sales targets, review reasons and correct closing amounts (audit-logged)
+  'business_report.manage_targets': ['Manage BDM sales targets, reasons and closing corrections', 'reports'],
   'leads.quality.update': ['Set lead quality (Hot / Medium / Cold)', 'sales crm'],
   'activity_logs.view': ['View system activity', 'reports'],
 

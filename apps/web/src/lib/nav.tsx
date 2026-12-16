@@ -1,4 +1,5 @@
 import { canAccessNav } from "./permissions";
+import { NO_PERSONAL_LEAVE_ROLES } from "./leaveRoles";
 import { COORDINATION_ROLES, CRM_ADMIN_ROLES, CRM_ROLES, HR_ROLES } from "./crm";
 import { PRODUCTION_MONITOR_ROLES, PRODUCTION_ROLES, PRODUCTION_SUPER_ROLES } from "./production";
 import { isNavSlug, navSlug } from "./navPages";
@@ -13,7 +14,8 @@ import {
 
 export type Permission = string | string[];
 /** `always`: every staff member sees it, whatever their role's menu settings (their own task board) */
-export type NavItem = { href: string; label: string; icon?: React.ComponentType<{ className?: string }>; roles?: string[]; permission?: Permission; always?: boolean };
+/** `excludeRoles`: never shown to these roles, whatever else says so */
+export type NavItem = { href: string; label: string; icon?: React.ComponentType<{ className?: string }>; roles?: string[]; permission?: Permission; always?: boolean; excludeRoles?: string[] };
 /** `standalone`: a single page shown as its own menu entry, without a section heading */
 export type NavGroup = { section: string; icon: React.ComponentType<{ className?: string }>; roles?: string[]; standalone?: boolean; items: NavItem[] };
 
@@ -44,7 +46,7 @@ export const NAV: NavGroup[] = [
     { href: "/attendance", label: "Attendance", icon: CalendarCheck, always: true },
   ]},
   { section: "Leave", icon: CalendarDays, items: [
-    { href: "/leave",          label: "My Leaves",        icon: CalendarDays,      always: true },
+    { href: "/leave",          label: "My Leaves",        icon: CalendarDays,      always: true, excludeRoles: NO_PERSONAL_LEAVE_ROLES },
     { href: "/leave/manage",   label: "Leave Management", icon: CalendarRange,     permission: ["leave.approve_all", "leave.approve_team"] },
     { href: "/leave/settings", label: "Leave Settings",   icon: SlidersHorizontal, permission: "leave.settings" },
   ]},
@@ -59,7 +61,7 @@ export const NAV: NavGroup[] = [
     { href: "/quotations",          label: "Quotations",          icon: FileSignature, permission: ["quotations.view", "quotations.view_all"] },
     { href: "/payments",            label: "Payments",            icon: IndianRupee,   permission: "payments.record" },
     // Admins see the company, BDMs their own figures (Super Admin / Management hold both implicitly)
-    { href: "/business-report",     label: "Daily Business Report", icon: BarChart3,   permission: ["business_report.view_all", "business_report.view_own"] },
+    { href: "/business-report",     label: "Business Reports",      icon: BarChart3,   permission: ["business_report.view_all", "business_report.view_own"] },
   ]},
   { section: "CRM", icon: Headset, roles: CRM_AND_COORDINATION, items: [
     { href: "/crm",                     label: "Dashboard",                 roles: CRM_ROLES },
@@ -168,7 +170,7 @@ function entitledGroups(role: string, can: (permission: Permission) => boolean, 
     ...g,
     // With menu settings every item shows exactly as ticked: its own permission, or else its menu permission
     items: g.items.filter((i) =>
-      i.always ? role !== "CLIENT" : menuSettings ? can(i.permission ?? navSlug(i.href)) : legacyVisible(i, g, role, can)
+      i.excludeRoles?.includes(role) ? false : i.always ? role !== "CLIENT" : menuSettings ? can(i.permission ?? navSlug(i.href)) : legacyVisible(i, g, role, can)
     ),
   })).filter((g) => g.items.length > 0);
 }

@@ -7,6 +7,7 @@ import { syncExotelCalls, syncGoogleSheets, syncMetaForms } from './leadSync';
 import { transcribePending } from '../services/recordings';
 import { runScheduledSnapshots } from '../services/businessReport/snapshots';
 import { runAttendanceChecks } from '../services/attendance';
+import { runSalesTargetChecks } from '../services/salesPerformance/notifications';
 
 /**
  * Background jobs without a long-running process. Each job has an interval; whoever notices a job is due
@@ -33,6 +34,8 @@ const JOBS: Job[] = [
   { key: 'deadline-reminders', label: 'Task deadline reminders', everySec: 3600, run: runDeadlineReminders },
   // Finalizes each day's Daily Business Report once its snapshot time (default 23:59) has passed
   { key: 'business-report-snapshot', label: 'Daily Business Report snapshot', everySec: 300, run: () => runScheduledSnapshots() },
+  // Targets reached, missed and reasons not submitted; management's end-of-day sales summary (each notice once)
+  { key: 'sales-target-checks', label: 'Sales target notifications', everySec: 3600, run: () => runSalesTargetChecks() },
 ];
 
 /** A claim older than this is treated as a crashed run and may be taken over */

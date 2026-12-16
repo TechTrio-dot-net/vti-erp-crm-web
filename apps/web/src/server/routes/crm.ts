@@ -38,7 +38,7 @@ import { roleOrPermission } from '../erp/access';
 import { interestedAt, isOpen, leadQuery, startOfTodayLocal } from '../services/leadQueries';
 import { assignLead, assignWaitingLeads, isAssignableBdm, notifyAssignees, transferLeads } from '../services/leadAssignment';
 import { intakeLead } from '../services/leadIntake';
-import { STAGES, logFollowup } from '../services/followups';
+import { STAGES, assertClosingDetails, logFollowup } from '../services/followups';
 import { syncLeadStatusLater } from '../services/sheetStatusSync';
 
 const router = Router();
@@ -287,6 +287,10 @@ router.patch('/leads/:id', async (req: AuthRequest, res) => {
       updates.phoneNormalized = normalizePhone(updates.phone);
     }
     if (updates.stage && !STAGES.includes(updates.stage as LeadStage)) throw new HttpError(400, 'Invalid stage');
+    // Marking a lead Won here needs the same closing details as on a call (Business Reports count them)
+    if (updates.stage === 'WON' && lead.stage !== 'WON') {
+      await assertClosingDetails(lead.id, updates.estimatedValue ?? lead.estimatedValue, updates.serviceId ?? lead.serviceId);
+    }
     if (updates.stage && updates.stage !== lead.stage) {
       updates.closedAt = CLOSED_STAGES.includes(updates.stage as (typeof CLOSED_STAGES)[number]) ? new Date() : null;
       updates.statusLabel = null; // the old CRM status no longer describes the lead

@@ -8,6 +8,8 @@ import { canManageTaskBoards } from "@/lib/projectBoard";
 
 // ─── Types (match /api/leave) ─────────────────────────────────────────────────────────────────────────────────────
 
+export { NO_PERSONAL_LEAVE_ROLES, takesPersonalLeave } from "./leaveRoles";
+
 export type LeaveStatus = "PENDING" | "APPROVED" | "REJECTED" | "WITHDRAWN" | "CANCELLED";
 export type LeaveDuration = "FULL_DAY" | "HALF_DAY" | "MULTI_DAY";
 export type HalfDaySession = "FIRST_HALF" | "SECOND_HALF";

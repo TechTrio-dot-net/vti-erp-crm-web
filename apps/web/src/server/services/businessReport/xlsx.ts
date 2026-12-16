@@ -155,8 +155,10 @@ export function csv(rows: Cell[][]): string {
   const cell = (value: Cell) => {
     if (value === null || value === undefined) return '';
     const text = value instanceof Date ? value.toISOString() : String(value);
-    // Formula injection: a leading =, +, - or @ in text is neutralised
-    const safe = typeof value === 'string' && /^[=+\-@]/.test(text) ? `'${text}` : text;
+    // Formula injection: a leading =, +, -, @, tab or carriage return in text is neutralised (numbers stay numbers)
+    // A phone number such as "+91 98765 43210" holds no formula and is left as it is
+    const phone = /^\+?[\d\s()-]{6,}$/.test(text);
+    const safe = typeof value === 'string' && !phone && /^[=+\-@\t\r]/.test(text) ? `'${text}` : text;
     return /[",\r\n]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
   };
   return '﻿' + rows.map((row) => row.map(cell).join(',')).join('\r\n') + '\r\n';

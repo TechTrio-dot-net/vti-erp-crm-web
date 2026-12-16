@@ -8,6 +8,7 @@ import { ErrorState, FilterBar, LoadingBlock, StatCard, selectCls } from "@/comp
 import { Input } from "@/components/ui/input";
 import { useAttendanceMe } from "./AttendanceCard";
 import { ChangeHistoryButton } from "./ChangeHistory";
+import { AttendanceDownload } from "./AttendanceDownload";
 
 export function DayBadges({ day }: { day: Pick<MyDay, "dayStatus" | "flags"> }) {
   const [label, cls] = DAY_STATUS[day.dayStatus] ?? [day.dayStatus, "badge-gray"];
@@ -49,6 +50,15 @@ export function MyAttendance({ userId }: { userId: string }) {
             <Input type="date" className="h-9 w-40" value={range.to} min={range.from} max={today()} onChange={(e) => e.target.value && setRange((r) => ({ ...r, to: e.target.value }))} aria-label="To" />
           </>
         )}
+        <div className="ml-auto">
+          {/* Your own days only: the server never sends anyone else's */}
+          <AttendanceDownload
+            options={[
+              { key: "period", label: mode === "month" ? "This month" : "This date range", sub: "One line per date", query: { kind: "detailed", userId, ...(mode === "month" ? { month } : range) } },
+              { key: "overall", label: "Overall", sub: "Every record since joining", query: { kind: "detailed", userId, overall: "1" } },
+            ]}
+          />
+        </div>
       </FilterBar>
       {isError ? <ErrorState message={(error as Error).message} /> : isLoading || !data ? <LoadingBlock rows={6} /> : (
         <>

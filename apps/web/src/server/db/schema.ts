@@ -1654,6 +1654,108 @@ export const businessReportRuns = pgTable(
   (t) => [index().on(t.createdAt), index().on(t.reportDate)]
 );
 
+// ─── Business Reports: closings, targets, reasons (migration 0032) ───────────────────────────────────────────────
+
+export const TARGET_PERIODS = ['daily', 'weekly', 'monthly'] as const;
+export type TargetPeriod = (typeof TARGET_PERIODS)[number];
+export type ClosingPaymentStatus = 'paid' | 'partial' | 'unpaid';
+
+/**
+ * A CRM deal won on a call, WhatsApp or other sales conversation: one ACTIVE row per lead, kept in step with the lead
+ * by the `crm_closings_sync` trigger (so repeated "Converted" call logs never add a second one). `quotationId` links
+ * it to the accepted quotation of the same deal, which then counts instead (deduplication). `ownerId` is the BDM
+ * when it was won, never moved by a later reassignment.
+ */
+export const crmClosings = pgTable(
+  'crm_closings',
+  {
+    id: id(),
+    leadId: uuid().notNull().references(() => leads.id, { onDelete: 'cascade' }),
+    ownerId: uuid().references(() => users.id, { onDelete: 'set null' }),
+    amount: numeric({ precision: 14, scale: 2 }).notNull().default('0'),
+    serviceId: uuid().references(() => services.id, { onDelete: 'set null' }),
+    serviceLabel: text(),
+    closedAt: ts().notNull(),
+    status: text().$type<'active' | 'cancelled'>().notNull().default('active'),
+    cancelledAt: ts(),
+    quotationId: uuid().references(() => quotations.id, { onDelete: 'set null' }),
+    followupId: uuid().references(() => leadFollowups.id, { onDelete: 'set null' }),
+    callLogId: uuid().references(() => callLogs.id, { onDelete: 'set null' }),
+    remarks: text(),
+    paymentStatus: text().$type<ClosingPaymentStatus>(),
+    /** An authorized user corrected the amount: later edits of the lead's value no longer change it */
+    amountLocked: boolean().notNull().default(false),
+    createdBy: uuid().references(() => users.id, { onDelete: 'set null' }),
+    updatedBy: uuid().references(() => users.id, { onDelete: 'set null' }),
+    ...timestamps,
+  },
+  (t) => [
+    uniqueIndex('crm_closings_active_lead_unique').on(t.leadId).where(sql`${t.status} = 'active'`),
+    index().on(t.closedAt),
+    index().on(t.ownerId, t.closedAt),
+    index().on(t.quotationId),
+  ]
+);
+
+/** A BDM's sales target for one day, one Monday–Sunday week or one month (INR, excluding GST) */
+export const salesTargets = pgTable(
+  'sales_targets',
+  {
+    id: id(),
+    userId: uuid().notNull().references(() => users.id, { onDelete: 'cascade' }),
+    periodType: text().$type<TargetPeriod>().notNull(),
+    periodStart: date({ mode: 'string' }).notNull(),
+    periodEnd: date({ mode: 'string' }).notNull(),
+    amount: numeric({ precision: 14, scale: 2 }).notNull(),
+    remarks: text(),
+    createdBy: uuid().references(() => users.id, { onDelete: 'set null' }),
+    updatedBy: uuid().references(() => users.id, { onDelete: 'set null' }),
+    ...timestamps,
+  },
+  (t) => [uniqueIndex('sales_targets_user_period_unique').on(t.userId, t.periodType, t.periodStart), index('sales_targets_period_index').on(t.periodType, t.periodStart)]
+);
+
+/** Why a BDM missed a target for a period, as they submitted it (reviewable by management) */
+export const salesTargetReasons = pgTable(
+  'sales_target_reasons',
+  {
+    id: id(),
+    userId: uuid().notNull().references(() => users.id, { onDelete: 'cascade' }),
+    periodType: text().$type<TargetPeriod>().notNull(),
+    periodStart: date({ mode: 'string' }).notNull(),
+    reasonCode: text().notNull(),
+    details: text(),
+    submittedBy: uuid().references(() => users.id, { onDelete: 'set null' }),
+    reviewedBy: uuid().references(() => users.id, { onDelete: 'set null' }),
+    reviewedAt: ts(),
+    reviewNote: text(),
+    ...timestamps,
+  },
+  (t) => [uniqueIndex('sales_target_reasons_user_period_unique').on(t.userId, t.periodType, t.periodStart)]
+);
+
+/** Every change to a target, a reason or a closing: before / after, who and why */
+export const salesReportAudit = pgTable(
+  'sales_report_audit',
+  {
+    id: id(),
+    entity: text().$type<'target' | 'reason' | 'closing'>().notNull(),
+    entityId: uuid(),
+    action: text().notNull(),
+    subjectUserId: uuid().references(() => users.id, { onDelete: 'set null' }),
+    periodType: text(),
+    periodStart: date({ mode: 'string' }),
+    previousAmount: numeric({ precision: 14, scale: 2 }),
+    newAmount: numeric({ precision: 14, scale: 2 }),
+    before: jsonb().$type<Record<string, unknown>>(),
+    after: jsonb().$type<Record<string, unknown>>(),
+    reason: text(),
+    changedBy: uuid().references(() => users.id, { onDelete: 'set null' }),
+    createdAt: ts().notNull().defaultNow(),
+  },
+  (t) => [index('sales_report_audit_entity_index').on(t.entity, t.entityId, t.createdAt), index('sales_report_audit_subject_index').on(t.subjectUserId, t.createdAt)]
+);
+
 /** Background jobs (lead sync, Exotel polling, reminders): when each last ran, so every instance agrees */
 export const jobRuns = pgTable('job_runs', {
   key: text().primaryKey(),

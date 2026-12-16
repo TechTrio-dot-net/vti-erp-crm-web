@@ -1,20 +1,38 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useQuery } from "@tanstack/react-query";
 import { CalendarCheck, CalendarClock, CalendarDays, CalendarOff, CalendarX, Hourglass, Plane, Wallet } from "lucide-react";
 import { api } from "@/lib/api";
 import { fmtDate } from "@/lib/crm";
-import { UNPAID_REASON, UNPAID_RULE, approverRemarks, daysLabel, decidedBy, durationText, shortDay, useLeaveMe, type LeaveApplication } from "@/lib/leave";
+import { UNPAID_REASON, UNPAID_RULE, approverRemarks, daysLabel, decidedBy, durationText, shortDay, takesPersonalLeave, useLeaveMe, type LeaveApplication } from "@/lib/leave";
+import { useAuthStore } from "@/store/auth";
 import { ErrorState, LoadingBlock, PageHeader, StatCard } from "@/components/crm/ui";
 import { ApplyLeaveButton } from "@/components/leave/ApplyLeaveDialog";
 import { LeaveActionDialog, type LeaveAction } from "@/components/leave/LeaveActionDialog";
 import { LeaveActionButtons, LeaveApplicationDialog, LeaveStatusBadge } from "@/components/leave/LeaveApplicationDialog";
 import { LeaveHistory } from "@/components/leave/LeaveHistory";
 
-/** My Leaves: every employee's own balance, applications and their status. Only the user's own leave is shown. */
+/**
+ * My Leaves for everyone who takes leave. Super Admin and Admin don't: the page (also a direct link or a notification
+ * link with ?application=) goes to Leave Management instead.
+ */
 export default function MyLeavesPage() {
+  const role = useAuthStore((s) => s.user?.role);
+  const router = useRouter();
+  const params = useSearchParams();
+  const personal = takesPersonalLeave(role);
+  useEffect(() => {
+    if (!role || personal) return;
+    const application = params?.get("application");
+    router.replace(application ? `/leave/manage?application=${encodeURIComponent(application)}` : "/leave/manage");
+  }, [role, personal, params, router]);
+  if (!role || !personal) return <div className="page"><LoadingBlock rows={4} /></div>;
+  return <MyLeaves />;
+}
+
+function MyLeaves() {
   const router = useRouter();
   const pathname = usePathname() ?? "/leave";
   const params = useSearchParams()!;

@@ -1,4 +1,5 @@
 import { randomUUID } from 'crypto';
+import { NO_PERSONAL_LEAVE_ROLES } from '../../lib/leaveRoles';
 import { Router, type NextFunction, type Request, type Response } from 'express';
 import multer from 'multer';
 import { and, asc, desc, eq, gte, inArray, lte, sql } from 'drizzle-orm';
@@ -211,6 +212,8 @@ router.post(
   '/applications',
   uploadDocument,
   handle('Failed to submit the leave application', async (req, res) => {
+    // Super Admin and Admin don't apply for personal leave (refused before any upload is stored)
+    if (NO_PERSONAL_LEAVE_ROLES.includes(req.user!.role)) throw new HttpError(403, 'Super Admin and Admin accounts do not apply for personal leave');
     // Check the form before storing a file, so a rejected application leaves nothing behind
     await validateApplication(req.body ?? {});
     const document = await saveDocument((req as Request).file);

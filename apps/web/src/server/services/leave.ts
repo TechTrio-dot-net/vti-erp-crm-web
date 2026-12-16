@@ -1,4 +1,5 @@
 import { and, asc, eq, gte, inArray, lte, sql, type SQL } from 'drizzle-orm';
+import { NO_PERSONAL_LEAVE_ROLES } from '../../lib/leaveRoles';
 import { alias, type PgColumn } from 'drizzle-orm/pg-core';
 import { db } from '../db/index';
 import {
@@ -449,6 +450,8 @@ export async function applyForLeave(
   document: { key: string; name: string; mime: string; size: number } | null
 ) {
   if (user.role === 'CLIENT') throw new HttpError(403, 'Forbidden');
+  // Super Admin and Admin don't take personal leave (lib/leave.ts)
+  if (NO_PERSONAL_LEAVE_ROLES.includes(user.role)) throw new HttpError(403, 'Super Admin and Admin accounts do not apply for personal leave');
   const v = await validateApplication(input);
   if (v.type.requiresDocument && !document) throw new HttpError(400, `${v.type.name} needs a supporting document`);
   const profile = await leaveProfile(user.id);

@@ -61,11 +61,17 @@ describe('Leave management', () => {
     monday = nextWeekday(addDays(todayLocal(), 7), 1);
   });
 
-  it('lets every role apply, fetching name, department and designation automatically', async () => {
-    for (const actor of [developer, adsTeam, scriptWriter, manager, hr, admin, superAdmin]) {
+  it('lets every role but Super Admin and Admin apply, fetching name, department and designation automatically', async () => {
+    for (const actor of [developer, adsTeam, scriptWriter, manager, hr]) {
       const { body: me } = await as(actor).get('/api/leave/me').expect(200);
       expect(me.types.map((t: { code: string }) => t.code)).toEqual(['PRIVILEGE', 'CASUAL', 'SICK']);
       await apply(actor, { leaveTypeId: await typeId('CASUAL'), durationType: 'FULL_DAY', fromDate: monday, reason: 'Personal work' }).expect(201);
+    }
+    // Super Admin and Admin don't take personal leave: the API refuses them and stores nothing
+    for (const actor of [admin, superAdmin]) {
+      const { body } = await apply(actor, { leaveTypeId: await typeId('CASUAL'), durationType: 'FULL_DAY', fromDate: monday, reason: 'Personal work' }).expect(403);
+      expect(body.message).toMatch(/do not apply for personal leave/);
+      expect(await db.select().from(leaveApplications).where(eq(leaveApplications.userId, actor.userId))).toHaveLength(0);
     }
     const { body: me } = await as(developer).get('/api/leave/me').expect(200);
     expect(me.profile).toMatchObject({ name: 'Rahul Sharma', department: 'Development', designation: 'Developer' });

@@ -1,4 +1,4 @@
-import { desc, eq } from 'drizzle-orm';
+import { desc, eq, sql } from 'drizzle-orm';
 import { db } from '../db/index';
 import { leadFollowups, leads, type BusinessType, type FollowupOutcome, type LeadStage } from '../db/schema';
 import { dayIn } from '../erp/time';
@@ -68,7 +68,25 @@ export interface FollowupInput {
   interested?: boolean;
   sampleShared?: boolean;
   businessType?: BusinessType;
+  /** Won without a quotation: the service sold, closing remarks and payment status (Business Reports) */
+  serviceId?: unknown;
+  closingRemarks?: unknown;
+  paymentStatus?: unknown;
 }
+
+/**
+ * A lead marked Won without an accepted quotation is a CRM closing: its final amount and the service sold are what
+ * the Business Reports count, so both are required. With an accepted quotation the quotation's amount counts.
+ */
+export async function assertClosingDetails(leadId: string, amount: unknown, serviceId: unknown): Promise<void> {
+  const { rows } = await db.execute(sql`SELECT 1 FROM quotations WHERE lead_id = ${leadId} AND status = 'accepted' AND deleted_at IS NULL LIMIT 1`);
+  if (rows.length) return;
+  const value = Number(amount);
+  if (!Number.isFinite(value) || value <= 0) throw new HttpError(400, 'Enter the final closing amount (₹) to mark this client as won');
+  if (typeof serviceId !== 'string' || !serviceId) throw new HttpError(400, 'Choose the service purchased to mark this client as won');
+}
+
+const PAYMENT_STATUSES = ['paid', 'partial', 'unpaid'];
 
 /**
  * Logs a call / follow-up on a lead and moves the lead along: first/last contact, stage (Connected →
@@ -107,6 +125,13 @@ export async function logFollowup(
   };
   if (outcome === 'CONNECTED' || outcome === 'CALL_BACK') advanceTo('CONTACTED');
   if (outcome === 'INTERESTED') advanceTo('PROPOSAL');
+  const winning = (outcome === 'CONVERTED' || input.stage === 'WON') && lead.stage !== 'WON';
+  const serviceId = typeof input.serviceId === 'string' && /^[0-9a-f-]{36}$/i.test(input.serviceId) ? input.serviceId : undefined;
+  if (winning) {
+    const amount = input.estimatedValue !== undefined && input.estimatedValue !== null && input.estimatedValue !== '' ? input.estimatedValue : lead.estimatedValue;
+    await assertClosingDetails(lead.id, amount, serviceId ?? lead.serviceId);
+    if (serviceId) updates.serviceId = serviceId;
+  }
   if (outcome === 'CONVERTED') {
     updates.stage = 'WON';
     updates.closedAt = now;
@@ -174,6 +199,16 @@ export async function logFollowup(
       .returning({ id: leadFollowups.id });
     if (!inserted.length) return { saved: false };
     await tx.update(leads).set(updates).where(eq(leads.id, lead.id));
+    // The won deal's closing record (created by the crm_closings_sync trigger): which call / follow-up won it, the
+    // closing remarks and payment status. A repeated "Converted" on a lead already won adds nothing.
+    if (winning) {
+      const remarks = typeof input.closingRemarks === 'string' && input.closingRemarks.trim() ? input.closingRemarks.trim().slice(0, 2000) : note || null;
+      const payment = typeof input.paymentStatus === 'string' && PAYMENT_STATUSES.includes(input.paymentStatus) ? input.paymentStatus : null;
+      await tx.execute(sql`
+        UPDATE crm_closings SET followup_id = ${inserted[0].id}, call_log_id = ${extra.callLogId ?? null}, remarks = ${remarks},
+          payment_status = coalesce(${payment}, payment_status), created_by = coalesce(created_by, ${userId}::uuid), updated_at = now()
+        WHERE lead_id = ${lead.id} AND status = 'active'`);
+    }
     return { saved: true };
   });
   // The lead's Google Sheet row follows its status (only when it actually changed)

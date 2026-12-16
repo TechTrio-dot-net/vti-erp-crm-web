@@ -68,7 +68,9 @@ export function BusinessReport() {
     setFiltersState(next);
     setDraft(next);
     setSnapshotId(null);
-    router.replace(withQuery(pathname ?? "/business-report", filterQuery(next)), { scroll: false });
+    // Inside Business Reports this is the Analytics tab: keep it selected
+    const tab = params?.get("tab");
+    router.replace(withQuery(pathname ?? "/business-report", { ...(tab ? { tab } : {}), ...filterQuery(next) }), { scroll: false });
   };
 
   const options = useApi<{ data: ReportOptions }>("/business-report/options").data?.data;
