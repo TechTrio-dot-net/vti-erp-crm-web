@@ -56,8 +56,8 @@ export type Actor = { id: string; role: string };
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 type Conn = Tx | typeof db;
 
-/** Completed cards older than this are left out unless all are asked for, so the column stays usable */
-const RECENT_COMPLETED_DAYS = 30;
+/** A card stays in the Completed column for this long after it got there, then leaves the board (it is still in the project's details) */
+const COMPLETED_VISIBLE_HOURS = 24;
 /** Most items one "start production" may move at once (a bulk order is at most this big anyway) */
 const MAX_START = 1000;
 
@@ -291,12 +291,11 @@ function activityOf(stage: string, items: Array<{ step: string; status: string }
 
 const iso = (d: Date | string | null | undefined) => (d ? new Date(d).toISOString() : null);
 
-export async function getBoard(actor: Actor, options: { completed?: 'recent' | 'all'; search?: string }) {
+export async function getBoard(actor: Actor, options: { search?: string }) {
   const scope = scopeFor(actor);
-  const recentCutoff = new Date(Date.now() - RECENT_COMPLETED_DAYS * 86_400_000);
+  const recentCutoff = new Date(Date.now() - COMPLETED_VISIBLE_HOURS * 3_600_000);
   const search = options.search?.trim();
   const pattern = search ? `%${escapeLike(search)}%` : null;
-  const recentOnly = options.completed !== 'all';
 
   // Projects created or resized elsewhere get their deliverable rows before they are read
   await ensureDeliverables(db);
@@ -327,7 +326,7 @@ export async function getBoard(actor: Actor, options: { completed?: 'recent' | '
         sql`${projectDeliverables.itemNo} <= greatest(${projects.itemCount}, 1)`,
         // A completed order has nothing left to start
         sql`NOT (${projects.projectStatus} = 'COMPLETED' AND ${projectDeliverables.boardStage} = 'TO_DO')`,
-        recentOnly ? sql`(${projectDeliverables.boardStage} <> 'COMPLETED' OR coalesce(${projectDeliverables.boardStageUpdatedAt}, ${projectDeliverables.createdAt}) >= ${recentCutoff})` : undefined,
+        sql`(${projectDeliverables.boardStage} <> 'COMPLETED' OR coalesce(${projectDeliverables.boardStageUpdatedAt}, ${projectDeliverables.createdAt}) >= ${recentCutoff})`,
         pattern ? sql`(${projects.projectName} ILIKE ${pattern} OR ${projects.clientName} ILIKE ${pattern})` : undefined
       )
     )
@@ -455,7 +454,7 @@ export async function getBoard(actor: Actor, options: { completed?: 'recent' | '
         sql`${tasks.archivedAt} IS NULL`,
         manualTaskScope(actor, scope, assigneeRole),
         sql`(${projects.id} IS NULL OR ${projects.projectStatus} <> 'ON_HOLD')`,
-        recentOnly ? sql`(${stageExpr} <> 'COMPLETED' OR coalesce(${tasks.boardStageUpdatedAt}, ${tasks.updatedAt}) >= ${recentCutoff})` : undefined,
+        sql`(${stageExpr} <> 'COMPLETED' OR coalesce(${tasks.boardStageUpdatedAt}, ${tasks.updatedAt}) >= ${recentCutoff})`,
         pattern ? sql`(${tasks.title} ILIKE ${pattern} OR ${projects.projectName} ILIKE ${pattern} OR ${assignee.name} ILIKE ${pattern})` : undefined
       )
     )
@@ -481,25 +480,9 @@ export async function getBoard(actor: Actor, options: { completed?: 'recent' | '
     });
   }
 
-  let hiddenCompleted = 0;
-  if (recentOnly) {
-    const [[a], [b]] = await Promise.all([
-      db
-        .select({ n: sql<number>`count(*)::int` })
-        .from(projectDeliverables)
-        .innerJoin(projects, eq(projects.id, projectDeliverables.projectId))
-        .where(and(deliverableScope(actor, scope), sql`${projects.projectStatus} <> 'ON_HOLD'`, eq(projectDeliverables.boardStage, 'COMPLETED'), sql`coalesce(${projectDeliverables.boardStageUpdatedAt}, ${projectDeliverables.createdAt}) < ${recentCutoff}`)),
-      db
-        .select({ n: sql<number>`count(*)::int` })
-        .from(tasks)
-        .leftJoin(assignee, eq(assignee.id, tasks.assignedTo))
-        .where(and(sql`${tasks.workflowStep} IS NULL`, sql`${tasks.archivedAt} IS NULL`, manualTaskScope(actor, scope, assigneeRole), sql`${stageExpr} = 'COMPLETED'`, sql`coalesce(${tasks.boardStageUpdatedAt}, ${tasks.updatedAt}) < ${recentCutoff}`)),
-    ]);
-    hiddenCompleted = (a?.n ?? 0) + (b?.n ?? 0);
-  }
 
   // Everyone with the board drags the cards on it; the board only holds the cards they may see
-  return { canMove: true, scope, hiddenCompleted, cards };
+  return { canMove: true, scope, cards };
 }
 
 // ─── Project details ─────────────────────────────────────────────────────────

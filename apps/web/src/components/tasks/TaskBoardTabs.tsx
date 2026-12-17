@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useAuthStore } from "@/store/auth";
-import { canManageTaskBoards } from "@/lib/projectBoard";
+import { canManageTaskBoards, hasOwnTaskBoard } from "@/lib/projectBoard";
 import { FolderKanban, StickyNote, UserCheck } from "lucide-react";
 
 /** Switches between the Project Task Board, Assign Task (admins and coordination) and your own task board */
@@ -13,7 +13,7 @@ export function TaskBoardTabs() {
   const tabs = [
     { href: "/tasks", label: "Project Board", icon: FolderKanban, show: role !== "CLIENT" },
     { href: "/tasks/team", label: "Assign Task", icon: UserCheck, show: canManageTaskBoards(role) },
-    { href: "/my-tasks", label: "My Task Board", icon: StickyNote, show: true },
+    { href: "/my-tasks", label: "My Task Board", icon: StickyNote, show: hasOwnTaskBoard(role) },
   ].filter((t) => t.show);
   return (
     <nav className="inline-flex flex-wrap gap-1 rounded-xl border border-border bg-card p-1" aria-label="Task boards">

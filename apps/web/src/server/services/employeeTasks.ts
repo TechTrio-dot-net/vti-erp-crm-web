@@ -15,6 +15,7 @@ import {
   TOP_ROLES,
   canManageRole,
   canManageTaskBoards,
+  hasOwnTaskBoard,
   roleSlugLabel,
   type EmployeeTaskFilter,
 } from '../../lib/projectBoard';
@@ -448,7 +449,7 @@ export async function listRoles(actor: Actor) {
     .where(and(eq(users.isActive, true), ne(users.role, 'CLIENT')))
     .groupBy(users.role, roles.name);
   return rows
-    .filter((r) => canManageRole(actor.role, r.slug))
+    .filter((r) => hasOwnTaskBoard(r.slug) && canManageRole(actor.role, r.slug))
     .map((r) => ({ slug: r.slug, name: r.name ?? roleSlugLabel(r.slug), employees: r.employees }))
     .sort((a, b) => a.name.localeCompare(b.name));
 }
@@ -456,7 +457,7 @@ export async function listRoles(actor: Actor) {
 /** Step 2: the active employees of one role, with their open and overdue counts */
 export async function listEmployees(actor: Actor, role: string) {
   if (!canManageTaskBoards(actor.role)) throw new HttpError(403, 'Only admins and coordination assign tasks to employees');
-  if (!role || !canManageRole(actor.role, role)) throw new HttpError(403, "You can't assign tasks to this role");
+  if (!role || !hasOwnTaskBoard(role) || !canManageRole(actor.role, role)) throw new HttpError(403, "You can't assign tasks to this role");
   return db
     .select({
       id: users.id,
@@ -528,6 +529,7 @@ export async function createTask(actor: Actor, body: Record<string, unknown>) {
   const assigneeId = optionalId(body.assignedTo, 'assignedTo') ?? actor.id;
   const target = await person(assigneeId);
   if (!target || !target.isActive || target.role === 'CLIENT') throw new HttpError(400, 'Choose an active employee');
+  if (!hasOwnTaskBoard(target.role)) throw new HttpError(403, 'Tasks are not assigned to Super Admin or Admin');
   if (target.id !== actor.id && !canManageRole(actor.role, target.role)) {
     throw new HttpError(403, 'You can add tasks only to your own board');
   }
@@ -660,6 +662,7 @@ export async function updateTask(actor: Actor, id: string, body: Record<string, 
       if (!perms.canReassign) throw new HttpError(403, 'Only admins and coordination reassign tasks');
       const target = await person(newAssignee);
       if (!target || !target.isActive || target.role === 'CLIENT') throw new HttpError(400, 'Choose an active employee');
+      if (!hasOwnTaskBoard(target.role)) throw new HttpError(403, 'Tasks are not assigned to Super Admin or Admin');
       if (target.id !== actor.id && !canManageRole(actor.role, target.role)) throw new HttpError(403, "You can't assign tasks to this employee");
       Object.assign(updates, { assignedTo: target.id, assigneeRole: target.role, assignedAt: new Date(), assignedBy: actor.id });
       reassigned = target;

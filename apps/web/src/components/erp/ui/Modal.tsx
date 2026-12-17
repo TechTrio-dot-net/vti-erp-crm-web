@@ -27,15 +27,16 @@ export function Modal({ open, onClose, title, description, children, footer, siz
   if (!open) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto p-4 sm:items-center">
+    // The dialog never grows past the screen: title and buttons stay put and only the body scrolls
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
       <div className="fixed inset-0 bg-neutral-900/50" onClick={onClose} aria-hidden="true" />
       <div
         role="dialog"
         aria-modal="true"
         aria-labelledby="modal-title"
-        className={cn("relative my-8 w-full rounded-xl bg-paper shadow-xl", SIZES[size])}
+        className={cn("relative flex max-h-[calc(100dvh-2rem)] w-full flex-col rounded-xl bg-paper shadow-xl", SIZES[size])}
       >
-        <div className="flex items-start justify-between gap-4 border-b border-neutral-200 px-6 py-4">
+        <div className="flex shrink-0 items-start justify-between gap-4 border-b border-neutral-200 px-6 py-4">
           <div>
             <h2 id="modal-title" className="text-base font-semibold text-neutral-900">
               {title}
@@ -46,8 +47,8 @@ export function Modal({ open, onClose, title, description, children, footer, siz
             <Icon name="x" />
           </button>
         </div>
-        <div className="px-6 py-5">{children}</div>
-        {footer && <div className="flex justify-end gap-2 border-t border-neutral-200 bg-neutral-50 px-6 py-3 rounded-b-xl">{footer}</div>}
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-6 py-5">{children}</div>
+        {footer && <div className="flex shrink-0 justify-end gap-2 border-t border-neutral-200 bg-neutral-50 px-6 py-3 rounded-b-xl">{footer}</div>}
       </div>
     </div>
   );

@@ -51,7 +51,7 @@ describe('Sidebar menu permissions', () => {
     }
     expect(groups.map((g) => g.section)).not.toContain('Production');
     expect(groups.map((g) => g.section)).not.toContain('Marketing');
-    expect(groups.find((g) => g.section === 'Overview')!.items.map((i) => i.label)).toEqual(['Dashboard', 'AI Assistant', 'Reports', 'Search', 'Notifications']);
+    expect(groups.find((g) => g.section === 'Overview')!.items.map((i) => i.label)).toEqual(['AI Assistant', 'Reports', 'Search', 'Notifications']);
     const attendance = groups.find((g) => g.section === 'Attendance')!;
     expect(attendance.standalone).toBe(true);
     expect(attendance.items.map((i) => i.href)).toEqual(['/attendance']);

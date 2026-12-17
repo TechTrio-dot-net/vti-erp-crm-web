@@ -86,7 +86,9 @@ describe('Employee task boards', () => {
     await as(writer).post('/api/employee-tasks').send({ assignedTo: writer2.userId, description: 'Do my work' }).expect(403);
     // …and an admin can't hand tasks to the super admin
     await as(admin).post('/api/employee-tasks').send({ assignedTo: superAdmin.userId, description: 'Review' }).expect(403);
-    await as(superAdmin).post('/api/employee-tasks').send({ assignedTo: admin.userId, description: 'Review quotations' }).expect(201);
+    // Super Admin and Admin give tasks but are never given any, so not even the super admin can hand one to an admin
+    await as(superAdmin).post('/api/employee-tasks').send({ assignedTo: admin.userId, description: 'Review quotations' }).expect(403);
+    await as(superAdmin).post('/api/employee-tasks').send({ assignedTo: writer.userId, description: 'Review quotations' }).expect(201);
   });
 
   it('keeps other boards private', async () => {

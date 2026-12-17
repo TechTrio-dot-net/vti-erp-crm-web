@@ -3,6 +3,7 @@
  */
 
 import { isProductionRole } from "./production";
+import { isPathEnabled } from "./modules";
 
 export type Role =
   | 'SUPER_ADMIN'
@@ -45,6 +46,8 @@ const NAV_PERMISSIONS: Record<string, Partial<Record<Role, boolean>>> = {
 /** Where a user lands after signing in: straight into a new quotation (clients go to their portal) */
 export function landingPath(role: string): string {
   if (role === "CLIENT") return "/portal";
+  // Super Admin opens on the AI Assistant
+  if (role === "SUPER_ADMIN") return "/assistant";
   // Production staff (script writers, videographers, artists, editors) start on their task dashboard
   if (isProductionRole(role)) return "/production";
   return "/quotations/new";
@@ -56,10 +59,12 @@ export function landingPath(role: string): string {
  */
 export function homePath(role: string): string {
   if (role === "CLIENT") return "/portal";
+  if (role === "SUPER_ADMIN") return "/assistant";
   if (role === "VTI_COORDINATION" || role === "COORDINATION") return "/coordination";
   if (isProductionRole(role)) return "/production";
   if (role === "SALES") return "/crm";
-  return canAccessNav("/dashboard", role) ? "/dashboard" : "/quotation-dashboard";
+  // The main dashboard is switched off (lib/modules.ts)
+  return isPathEnabled("/dashboard") && canAccessNav("/dashboard", role) ? "/dashboard" : "/quotation-dashboard";
 }
 
 export function canAccessNav(href: string, role: string): boolean {

@@ -169,7 +169,7 @@ describe('After-call form (phone app)', () => {
       })
       .expect(201);
     expect(body.status).toBe('lead-created');
-    expect(body.lead).toMatchObject({ name: 'Ravi Studio', city: 'Indore', phone: '9000011111', assignedTo: bdm.userId, stage: 'CONTACTED', source: 'phone call' });
+    expect(body.lead).toMatchObject({ name: 'Ravi Studio', city: 'Indore', phone: '+919000011111', assignedTo: bdm.userId, stage: 'CONTACTED', source: 'phone call' });
 
     const [logged] = await db.select().from(callLogs).where(eq(callLogs.leadId, body.lead.id));
     expect(logged).toMatchObject({ direction: 'incoming', durationSec: 40 });

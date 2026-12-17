@@ -62,6 +62,6 @@ export type TaskCard = {
 
 export type BoardCard = GroupCard | DeliverableCard | TaskCard;
 
-export type Board = { canMove: boolean; scope: "all" | "bdm" | "own"; hiddenCompleted: number; cards: BoardCard[] };
+export type Board = { canMove: boolean; scope: "all" | "bdm" | "own"; cards: BoardCard[] };
 
 export const plural = (n: number, word: string) => `${n} ${word.toLowerCase()}${n === 1 ? "" : "s"}`;

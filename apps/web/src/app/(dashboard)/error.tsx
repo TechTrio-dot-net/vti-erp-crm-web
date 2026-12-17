@@ -38,11 +38,11 @@ export default function DashboardError({
           Try again
         </button>
         <Link
-          href="/dashboard"
+          href="/"
           className="inline-flex items-center gap-2 h-9 px-4 rounded-lg border border-border bg-card text-sm font-semibold shadow-xs hover:bg-muted/60 transition-colors"
         >
           <Home className="size-4" />
-          Dashboard
+          Home
         </Link>
       </div>
 

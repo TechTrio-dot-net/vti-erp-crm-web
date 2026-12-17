@@ -8,7 +8,7 @@
  *
  * To bring a module back, set `enabled: true` below and deploy. No migration or other change is needed.
  */
-export type ModuleKey = "productionControl" | "productionOverview" | "teamWorkload" | "marketing";
+export type ModuleKey = "productionControl" | "productionOverview" | "teamWorkload" | "marketing" | "dashboard" | "timeTracking" | "categoryMasters";
 
 export interface ModuleSwitch {
   label: string;
@@ -23,6 +23,13 @@ export const MODULES: Record<ModuleKey, ModuleSwitch> = {
   teamWorkload: { label: "Team Workload", enabled: false, paths: ["/team"] },
   // Content Calendar, Ads Tracking and Marketing. The client portal's calendar is not part of this switch.
   marketing: { label: "Marketing", enabled: false, paths: ["/content-calendar", "/ads", "/marketing"] },
+  // The main Overview dashboard; Super Admin now starts on the AI Assistant. Coordination's own dashboard is separate.
+  dashboard: { label: "Dashboard", enabled: false, paths: ["/dashboard"] },
+  // Product → Time Tracking page. Task timers and their data stay as they are.
+  timeTracking: { label: "Time Tracking", enabled: false, paths: ["/time-tracking"] },
+  // Configuration → Main / Sub Category Master. The categories table and /masters/categories API stay: services and
+  // CRM leads still carry a category, so existing values keep working; only the screens to edit them are hidden.
+  categoryMasters: { label: "Category Masters", enabled: false, paths: ["/config/categories", "/config/sub-categories"] },
 };
 
 const owns = (path: string, pathname: string) => pathname === path || pathname.startsWith(`${path}/`);

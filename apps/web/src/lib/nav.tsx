@@ -4,6 +4,7 @@ import { COORDINATION_ROLES, CRM_ADMIN_ROLES, CRM_ROLES, HR_ROLES } from "./crm"
 import { PRODUCTION_MONITOR_ROLES, PRODUCTION_ROLES, PRODUCTION_SUPER_ROLES } from "./production";
 import { isNavSlug, navSlug } from "./navPages";
 import { isPathEnabled } from "./modules";
+import { NO_TASK_BOARD_ROLES } from "./projectBoard";
 import {
   LayoutDashboard, BarChart3, Users, Bell, Target, Building2,
   FolderKanban, CheckSquare, Clock, Calendar, TrendingUp,
@@ -117,7 +118,8 @@ export const NAV: NavGroup[] = [
     { href: "/production",    label: "My Tasks",      icon: ListTodo, roles: [...PRODUCTION_ROLES] },
     { href: "/projects",      label: "Projects",      icon: FolderKanban },
     { href: "/tasks",         label: "Project Task Board", icon: CheckSquare },
-    { href: "/my-tasks",      label: "My Task Board", icon: StickyNote, always: true },
+    // Super Admin and Admin give tasks but are never given any, so they have no board of their own
+    { href: "/my-tasks",      label: "My Task Board", icon: StickyNote, always: true, excludeRoles: NO_TASK_BOARD_ROLES },
     { href: "/time-tracking", label: "Time Tracking", icon: Clock },
   ]},
   { section: "Marketing", icon: Megaphone, items: [

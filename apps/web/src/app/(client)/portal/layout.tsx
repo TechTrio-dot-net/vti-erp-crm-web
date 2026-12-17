@@ -28,7 +28,7 @@ export default function PortalLayout({
   useEffect(() => {
     if (!_hasHydrated) return;
     if (!user) { router.push("/login"); return; }
-    if (user.role !== "CLIENT") router.push("/dashboard");
+    if (user.role !== "CLIENT") router.push("/");
   }, [user, _hasHydrated, router]);
 
   if (!_hasHydrated || !user || user.role !== "CLIENT") return null;

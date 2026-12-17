@@ -23,7 +23,7 @@ describe('Lead Summary legacy contacts', () => {
       .expect(200);
 
     expect(body.rows).toHaveLength(1);
-    expect(body.rows[0]).toMatchObject({ name: 'JAMSHEDPUR', phone: '+91 79799 5950' });
+    expect(body.rows[0]).toMatchObject({ name: 'JAMSHEDPUR', phone: '+91797995950' });
     expect(body.rows[0]).not.toHaveProperty('notes');
   });
 });

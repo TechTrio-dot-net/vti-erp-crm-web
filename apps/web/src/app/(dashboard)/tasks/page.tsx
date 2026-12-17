@@ -33,7 +33,6 @@ export default function ProjectTaskBoardPage() {
   const queryClient = useQueryClient();
   const searchParams = useSearchParams()!;
   const [search, setSearch] = useState("");
-  const [showAllCompleted, setShowAllCompleted] = useState(false);
   const [openProject, setOpenProject] = useState<string | null>(() => searchParams.get("project"));
   const [openDeliverable, setOpenDeliverable] = useState<string | null>(() => searchParams.get("deliverable"));
   // Deep links like /tasks?task=<id> (project, team and search pages) still open that task
@@ -53,7 +52,7 @@ export default function ProjectTaskBoardPage() {
   // Narrow screens show one stage at a time (picked here) instead of scrolling sideways
   const [mobileStage, setMobileStage] = useState<string>("TO_DO");
 
-  const query = new URLSearchParams({ ...(showAllCompleted && { completed: "all" }), ...(search.trim() && { search: search.trim() }) }).toString();
+  const query = new URLSearchParams({ ...(search.trim() && { search: search.trim() }) }).toString();
   const key = ["project-board", "list", query];
   const { data, isLoading, isError, refetch, dataUpdatedAt: boardFetchedAt } = useQuery({
     queryKey: key,
@@ -288,14 +287,6 @@ export default function ProjectTaskBoardPage() {
           <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
           <Input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search projects or tasks" className="w-64 max-w-full pl-9" aria-label="Search projects or tasks" />
         </div>
-        {(data?.hiddenCompleted ?? 0) > 0 && !showAllCompleted && (
-          <Button variant="outline" size="sm" onClick={() => setShowAllCompleted(true)}>
-            Show {data!.hiddenCompleted} older completed
-          </Button>
-        )}
-        {showAllCompleted && (
-          <Button variant="outline" size="sm" onClick={() => setShowAllCompleted(false)}>Recent completed only</Button>
-        )}
       </div>
 
       {isError ? (

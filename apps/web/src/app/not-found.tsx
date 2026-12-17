@@ -30,11 +30,11 @@ export default function NotFound() {
         {/* Actions */}
         <div className="flex flex-col sm:flex-row items-center justify-center gap-3 pt-2">
           <Link
-            href="/dashboard"
+            href="/"
             className="inline-flex items-center gap-2 h-9 px-4 rounded-lg bg-primary text-primary-foreground text-sm font-semibold shadow-sm hover:bg-primary/90 transition-colors"
           >
             <Home className="size-4" />
-            Go to Dashboard
+            Go to Home
           </Link>
           <button
             onClick={() => history.back()}

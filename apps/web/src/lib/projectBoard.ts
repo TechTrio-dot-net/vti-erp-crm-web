@@ -57,6 +57,10 @@ export const TOP_ROLES = ["SUPER_ADMIN", "MANAGEMENT"];
 
 export const canManageTaskBoards = (role?: string | null): boolean => !!role && TASK_MANAGER_ROLES.includes(role);
 
+/** Super Admin and Admin assign tasks to others but are never given any: no My Task Board, not offered in Assign Task */
+export const NO_TASK_BOARD_ROLES = ["SUPER_ADMIN", "ADMIN", "VTI_ADMIN"];
+export const hasOwnTaskBoard = (role?: string | null): boolean => !!role && !NO_TASK_BOARD_ROLES.includes(role);
+
 /** Whether `actorRole` may view and manage the task board of someone holding `targetRole` */
 export const canManageRole = (actorRole: string | null | undefined, targetRole: string | null | undefined): boolean => {
   if (!actorRole || !canManageTaskBoards(actorRole)) return false;

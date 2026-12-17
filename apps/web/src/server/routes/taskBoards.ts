@@ -39,7 +39,7 @@ projectBoardRouter.param('id', uuidParam);
 
 projectBoardRouter.get('/', async (req: AuthRequest, res) => {
   try {
-    res.json(await board.getBoard(actor(req), { completed: req.query.completed === 'all' ? 'all' : 'recent', search: q(req.query.search) }));
+    res.json(await board.getBoard(actor(req), { search: q(req.query.search) }));
   } catch (err) {
     fail(res, err, 'Failed to load the project board');
   }
