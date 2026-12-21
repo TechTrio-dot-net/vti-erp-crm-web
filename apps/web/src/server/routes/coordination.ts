@@ -2,7 +2,7 @@ import { Router, type NextFunction, type Request, type Response } from 'express'
 import { like, sql, type SQL } from 'drizzle-orm';
 import { db } from '../db/index';
 import { clients, leads } from '../db/schema';
-import { authMiddleware, type AuthRequest } from '../lib/auth';
+import { actAs, authMiddleware, type AuthRequest } from '../lib/auth';
 import { firstFree, likePrefix } from '../lib/batch';
 import { APP_TIMEZONE, addDays, formatPhone, isCoordination, todayLocal } from '../lib/crm';
 import { isUuid, sendError } from '../lib/http';
@@ -12,8 +12,7 @@ const router = Router();
 
 /** Coordination, and the admins and project managers who oversee it */
 function requireCoordinationView(req: Request, res: Response, next: NextFunction): void {
-  const role = (req as AuthRequest).user?.role;
-  if (isCoordination(role) || ['SUPER_ADMIN', 'MANAGEMENT', 'PROJECT_MANAGER'].includes(role ?? '')) return next();
+  if (actAs(req as AuthRequest, (role) => isCoordination(role) || ['SUPER_ADMIN', 'MANAGEMENT', 'PROJECT_MANAGER'].includes(role))) return next();
   res.status(403).json({ message: 'Forbidden' });
 }
 

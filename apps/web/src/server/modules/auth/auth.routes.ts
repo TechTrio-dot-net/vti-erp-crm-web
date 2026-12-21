@@ -32,13 +32,14 @@ const REFRESH_COOKIE_OPTS = {
 
 type UserRow = typeof users.$inferSelect;
 
-function toUserResponse(user: Pick<UserRow, 'id' | 'name' | 'username' | 'email' | 'role' | 'initials' | 'clientId'>) {
+function toUserResponse(user: Pick<UserRow, 'id' | 'name' | 'username' | 'email' | 'role' | 'extraRoles' | 'initials' | 'clientId'>) {
   return {
     id: user.id,
     name: user.name,
     username: user.username,
     email: user.email,
     role: user.role,
+    extraRoles: user.extraRoles,
     initials: user.initials ?? undefined,
     clientId: user.clientId ?? undefined,
   };
@@ -191,6 +192,7 @@ router.get('/me', authMiddleware, async (req, res) => {
         username: users.username,
         email: users.email,
         role: users.role,
+        extraRoles: users.extraRoles,
         initials: users.initials,
         clientId: users.clientId,
       })

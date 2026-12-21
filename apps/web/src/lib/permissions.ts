@@ -55,7 +55,8 @@ export function landingPath(role: string): string {
 
 /**
  * Home page for someone who can't create quotations. Roles outside the matrix above (custom roles made in
- * Roles & Permissions) have no main dashboard, so they start on the quotation dashboard.
+ * Roles & Permissions) have no main dashboard, so they start on the quotation dashboard,
+ * which sends anyone without access to it on to their task board (/tasks).
  */
 export function homePath(role: string): string {
   if (role === "CLIENT") return "/portal";

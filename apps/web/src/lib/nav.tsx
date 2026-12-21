@@ -4,19 +4,22 @@ import { COORDINATION_ROLES, CRM_ADMIN_ROLES, CRM_ROLES, HR_ROLES } from "./crm"
 import { PRODUCTION_MONITOR_ROLES, PRODUCTION_ROLES, PRODUCTION_SUPER_ROLES } from "./production";
 import { isNavSlug, navSlug } from "./navPages";
 import { isPathEnabled } from "./modules";
-import { NO_TASK_BOARD_ROLES } from "./projectBoard";
+import { canManageTaskBoards } from "./projectBoard";
 import {
   LayoutDashboard, BarChart3, Users, Bell, Target, Building2,
   FolderKanban, CheckSquare, Clock, Calendar, TrendingUp,
   Megaphone, UserCog, Search, Headset, ShieldCheck, Database, Briefcase, Settings2,
   FileSignature, IndianRupee, Layers, Mic, Star, Tag, Globe, Film, Timer,
-  Shield, SlidersHorizontal, Activity, PieChart, Sparkles, Clapperboard, ListTodo, CalendarCheck, StickyNote, CalendarDays, CalendarRange,
+  Shield, SlidersHorizontal, Activity, PieChart, Sparkles, Clapperboard, ListTodo, CalendarCheck, CalendarDays, CalendarRange,
 } from "lucide-react";
 
 export type Permission = string | string[];
-/** `always`: every staff member sees it, whatever their role's menu settings (their own task board) */
+/**
+ * `always`: every staff member sees it, whatever their role's menu settings. With `contentGrant` the page still has a
+ * menu checkbox, which decides what it shows (the Task Board: projects and videos, or only your own tasks).
+ */
 /** `excludeRoles`: never shown to these roles, whatever else says so */
-export type NavItem = { href: string; label: string; icon?: React.ComponentType<{ className?: string }>; roles?: string[]; permission?: Permission; always?: boolean; excludeRoles?: string[] };
+export type NavItem = { href: string; label: string; icon?: React.ComponentType<{ className?: string }>; roles?: string[]; permission?: Permission; always?: boolean; contentGrant?: boolean; excludeRoles?: string[] };
 /** `standalone`: a single page shown as its own menu entry, without a section heading */
 export type NavGroup = { section: string; icon: React.ComponentType<{ className?: string }>; roles?: string[]; standalone?: boolean; items: NavItem[] };
 
@@ -117,9 +120,7 @@ export const NAV: NavGroup[] = [
   { section: "Product", icon: FolderKanban, items: [
     { href: "/production",    label: "My Tasks",      icon: ListTodo, roles: [...PRODUCTION_ROLES] },
     { href: "/projects",      label: "Projects",      icon: FolderKanban },
-    { href: "/tasks",         label: "Project Task Board", icon: CheckSquare },
-    // Super Admin and Admin give tasks but are never given any, so they have no board of their own
-    { href: "/my-tasks",      label: "My Task Board", icon: StickyNote, always: true, excludeRoles: NO_TASK_BOARD_ROLES },
+    { href: "/tasks",         label: "Task Board",    icon: CheckSquare, always: true, contentGrant: true },
     { href: "/time-tracking", label: "Time Tracking", icon: Clock },
   ]},
   { section: "Marketing", icon: Megaphone, items: [
@@ -185,12 +186,38 @@ export function visibleGroups(role: string, can: (permission: Permission) => boo
 }
 
 /**
+ * The sidebar of someone holding several roles: every page any of them shows. Each role follows its own menu
+ * settings. Pages the main role never has (a Super Admin's own leave page) stay hidden whatever the extra roles show.
+ */
+export function visibleGroupsForRoles(held: { slug: string; permissions: string[] }[]): NavGroup[] {
+  const shown = new Set(
+    held.flatMap(({ slug, permissions }) => {
+      const can = (p: Permission) => (Array.isArray(p) ? p : [p]).some((s) => permissions.includes(s));
+      return visibleGroups(slug, can, hasMenuSettings(slug, permissions)).flatMap((g) => g.items.map((i) => `${g.section}:${i.href}`));
+    })
+  );
+  const main = held[0]?.slug ?? "";
+  return NAV.map((g) => ({ ...g, items: g.items.filter((i) => shown.has(`${g.section}:${i.href}`) && !i.excludeRoles?.includes(main)) })).filter((g) => g.items.length > 0);
+}
+
+/**
+ * Whether someone's Task Board holds projects and videos in production columns: managers, BDMs and production staff
+ * whose role has the board ticked. Everybody else gets their own tasks in To-Do, In Progress, Review and Completed.
+ */
+export const showsProjectBoard = (held: { slug: string; permissions: string[] }[]): boolean =>
+  held.some(({ slug, permissions }) => {
+    if (canManageTaskBoards(slug)) return true;
+    if (slug !== "SALES" && !(PRODUCTION_ROLES as readonly string[]).includes(slug)) return false;
+    return hasMenuSettings(slug, permissions) ? permissions.includes(navSlug("/tasks")) : canAccessNav("/tasks", slug);
+  });
+
+/**
  * The menu permissions a role effectively holds before any have been saved for it: the pages the
  * built-in rules show it. Roles & Permissions pre-ticks these so saving keeps the menu as it was.
  */
 export function defaultMenuPermissions(role: string, permissions: string[]): string[] {
   const can = (p: Permission) => (Array.isArray(p) ? p : [p]).some((slug) => permissions.includes(slug));
   // Switched-off pages stay ticked, so a role keeps them when the module is turned back on
-  const slugs = entitledGroups(role, can, false).flatMap((g) => g.items.filter((i) => !i.permission && !i.always).map((i) => navSlug(i.href)));
+  const slugs = entitledGroups(role, can, false).flatMap((g) => g.items.filter((i) => !i.permission && (i.always ? i.contentGrant && canAccessNav(i.href, role) : true)).map((i) => navSlug(i.href)));
   return Array.from(new Set(slugs));
 }

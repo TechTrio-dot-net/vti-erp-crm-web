@@ -1,12 +1,12 @@
 "use client";
 
+import { useActingRole } from "@/lib/useRoles";
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { Copy, FileAudio, Loader2, RotateCw } from "lucide-react";
 import { api, authedFetch } from "@/lib/api";
 import { fmtDateTime, isCrmAdmin } from "@/lib/crm";
-import { useAuthStore } from "@/store/auth";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 
@@ -49,7 +49,7 @@ export function RecordingButton({ callId, status, recordingUrl }: { callId: stri
 }
 
 function RecordingDialog({ callId, onClose }: { callId: string; onClose: () => void }) {
-  const role = useAuthStore((s) => s.user?.role);
+  const role = useActingRole("crm");
   const queryClient = useQueryClient();
   const info = useQuery({
     queryKey: ["crm", "recording", callId],

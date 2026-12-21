@@ -72,7 +72,7 @@ export interface PerformanceReport {
 }
 
 export interface ClosingRow {
-  source: "quotation" | "crm";
+  source: "quotation" | "crm" | "manual";
   id: string;
   quotation_id: string | null;
   quotation_number: string | null;
@@ -90,7 +90,13 @@ export interface ClosingRow {
   payment_status: string;
   closed_at: string;
   remarks: string | null;
+  /** Manual closings: where the deal was won */
+  channel: ManualChannel | null;
+  service_id: string | null;
 }
+
+export type ManualChannel = "whatsapp" | "meeting" | "other";
+export const CHANNEL_LABELS: Record<ManualChannel, string> = { whatsapp: "WhatsApp", meeting: "Offline meeting", other: "Other" };
 
 export interface PerformanceOptions {
   scope: "own" | "company";

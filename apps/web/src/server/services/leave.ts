@@ -26,7 +26,7 @@ import { HttpError } from '../lib/http';
 import { addDays, isDateString, todayLocal } from '../lib/crm';
 import { canManageTasks } from '../lib/menuAccess';
 import { bumpSignal } from '../lib/realtime';
-import { permissionsForRole } from '../erp/context';
+import { permissionsForRoles } from '../erp/context';
 import { flushSettings, getNumber, getSetting } from '../erp/settings';
 import { notifyUsers } from './activityService';
 
@@ -62,12 +62,12 @@ export interface LeaveAccess {
   viewStaff: boolean;
 }
 
-export async function leaveAccess(user: { id: string; role: string }): Promise<LeaveAccess> {
-  const { permissions, isSuperAdmin } = await permissionsForRole(user.role);
+export async function leaveAccess(user: { id: string; mainRole: string; roles: string[] }): Promise<LeaveAccess> {
+  const { permissions, isSuperAdmin } = await permissionsForRoles(user.roles);
   const held = (slug: string) => isSuperAdmin || permissions.includes(slug);
   const all = held('leave.approve_all');
   const team = all || held('leave.approve_team');
-  return { userId: user.id, role: user.role, all, team, settings: held('leave.settings'), viewStaff: team || canManageTasks(user.role) };
+  return { userId: user.id, role: user.mainRole, all, team, settings: held('leave.settings'), viewStaff: team || user.roles.some(canManageTasks) };
 }
 
 /** `userColumn IN (employees who report to the manager or work in a department they head)` */
@@ -445,13 +445,13 @@ async function findOverlap(tx: Tx, userId: string, fromDate: string, toDate: str
 export const applicationCode = (n: number) => `LV-${String(n).padStart(6, '0')}`;
 
 export async function applyForLeave(
-  user: { id: string; role: string },
+  user: { id: string; mainRole: string },
   input: Partial<ApplyInput>,
   document: { key: string; name: string; mime: string; size: number } | null
 ) {
-  if (user.role === 'CLIENT') throw new HttpError(403, 'Forbidden');
+  if (user.mainRole === 'CLIENT') throw new HttpError(403, 'Forbidden');
   // Super Admin and Admin don't take personal leave (lib/leave.ts)
-  if (NO_PERSONAL_LEAVE_ROLES.includes(user.role)) throw new HttpError(403, 'Super Admin and Admin accounts do not apply for personal leave');
+  if (NO_PERSONAL_LEAVE_ROLES.includes(user.mainRole)) throw new HttpError(403, 'Super Admin and Admin accounts do not apply for personal leave');
   const v = await validateApplication(input);
   if (v.type.requiresDocument && !document) throw new HttpError(400, `${v.type.name} needs a supporting document`);
   const profile = await leaveProfile(user.id);
@@ -520,11 +520,11 @@ export async function applyForLeave(
 /** Approvers of an employee's leave: every holder of leave.approve_all, and the employee's own managers who may decide */
 export async function approversFor(employeeUserId: string): Promise<string[]> {
   const { rows } = await db.execute<{ id: string }>(sql`
-    SELECT u.id FROM users u LEFT JOIN roles r ON r.slug = u.role
+    SELECT u.id FROM users u LEFT JOIN roles r ON r.slug = ANY(u.role || u.extra_roles)
     WHERE u.is_active AND u.role <> 'CLIENT' AND u.id <> ${employeeUserId}
       AND (u.role IN (${sql.join(SUPER_ROLES.map((r) => sql`${r}`), sql`, `)}) OR 'leave.approve_all' = ANY(r.permissions))
     UNION
-    SELECT u.id FROM users u LEFT JOIN roles r ON r.slug = u.role
+    SELECT u.id FROM users u LEFT JOIN roles r ON r.slug = ANY(u.role || u.extra_roles)
     WHERE u.is_active AND u.id <> ${employeeUserId}
       AND (u.role IN (${sql.join(SUPER_ROLES.map((r) => sql`${r}`), sql`, `)}) OR 'leave.approve_team' = ANY(r.permissions) OR 'leave.approve_all' = ANY(r.permissions))
       AND u.id IN (

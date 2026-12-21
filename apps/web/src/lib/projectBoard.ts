@@ -37,6 +37,11 @@ export const GENERAL_STAGES: ProjectBoardStageKey[] = ["TO_DO", "CLIENT_APPROVAL
 /** Columns a manual task (one assigned by hand, not a project deliverable) can be in: all of them */
 export const MANUAL_TASK_STAGES: ProjectBoardStageKey[] = PROJECT_BOARD_STAGES.map((s) => s.key);
 
+/** The status a manual task has in each column: dragging its card sets it */
+export const STAGE_TASK_STATUS: Record<ProjectBoardStageKey, "TO_DO" | "IN_PROGRESS" | "REVIEW" | "REVISION" | "COMPLETED"> = {
+  TO_DO: "TO_DO", SCRIPT: "IN_PROGRESS", SHOOT: "IN_PROGRESS", EDIT: "IN_PROGRESS", CLIENT_APPROVAL: "REVIEW", CHANGES: "REVISION", COMPLETED: "COMPLETED",
+};
+
 /** The columns a deliverable of a project with these workflow steps may be in, in board order */
 export function stagesForSteps(stepKeys: string[]): ProjectBoardStageKey[] {
   return PROJECT_BOARD_STAGES.map((s) => s.key).filter(
@@ -68,6 +73,28 @@ export const canManageRole = (actorRole: string | null | undefined, targetRole: 
   if (TOP_ROLES.includes(actorRole)) return true;
   return !TOP_ROLES.includes(targetRole ?? "");
 };
+
+// ─── The four-column Task Board ──────────────────────────────────────────────
+
+/** Columns of the Task Board of everyone who doesn't work on project production; they are the task's own status */
+export const STATUS_COLUMNS = [
+  { key: "TO_DO",       label: "To-Do",       bar: "bg-slate-400" },
+  { key: "IN_PROGRESS", label: "In Progress", bar: "bg-amber-500" },
+  { key: "REVIEW",      label: "Review",      bar: "bg-purple-500" },
+  { key: "COMPLETED",   label: "Completed",   bar: "bg-emerald-500" },
+] as const;
+export type StatusColumnKey = (typeof STATUS_COLUMNS)[number]["key"];
+
+/** The column of a status: waiting tasks and ones sent back with changes are work to pick up, so they sit in To-Do */
+export const columnOfStatus = (status: string): StatusColumnKey =>
+  STATUS_COLUMNS.find((c) => c.key === status)?.key ?? "TO_DO";
+
+/**
+ * Roles whose finished tasks show In progress and In review as completed, with the time each took. Social media work
+ * is the Marketing role; a role named for social media counts too.
+ */
+export const showsStageTimes = (role?: string | null): boolean =>
+  !!role && (["DEVELOPER", "ADS_TEAM", "MARKETING"].includes(role) || /SOCIAL_?MEDIA/i.test(role));
 
 // ─── Employee tasks ──────────────────────────────────────────────────────────
 

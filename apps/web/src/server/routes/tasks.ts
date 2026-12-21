@@ -13,7 +13,8 @@ import { itemDeadline, projectOfTask, syncProjectFromTasks } from '../lib/projec
 import { statusHistory, timingForTasks, withTiming } from '../lib/taskTiming';
 import { notifyUsers } from '../services/activityService';
 import { taskNotificationLink } from '../lib/notificationLinks';
-import { approveTask, startTask, stepCrew } from '../services/production';
+import { moveOwnTask } from '../services/employeeTasks';
+import { approveTask, stepCrew } from '../services/production';
 import { PRODUCTION_ROLE_LABELS, isProductionStep, rolesForStep } from '../../lib/production';
 import { STEP_LABELS } from '../../lib/projectWorkflow';
 import {
@@ -73,32 +74,6 @@ async function requireStepAssignee(step: string, userId: string): Promise<void> 
   if (!allowed.includes(person.role as never)) {
     throw new HttpError(400, `${STEP_LABELS[step] ?? step} needs a ${allowed.map((r) => PRODUCTION_ROLE_LABELS[r]).join(' or ')}`);
   }
-}
-
-const BOARD_STATUSES = ['BACKLOG', 'TO_DO', 'IN_PROGRESS', 'REVIEW', 'REVISION', 'COMPLETED'] as const;
-
-/**
- * Anyone but admins and coordination (requireTaskAccess) moves only their own tasks, and only the status. A production step keeps My Production's rules: it can be started
- * here (same checks and clock as the Start button), while handing work in and approval happen on the
- * task's own page, where the deliverable is attached and coordination reviews it.
- */
-async function moveOwnTask(
-  req: ScopedRequest,
-  task: { id: string; status: string; assignedTo: string | null; projectId: string | null; workflowStep: string | null },
-  status: unknown
-): Promise<void> {
-  if (task.assignedTo !== req.user!.id) throw new HttpError(403, 'This task is not assigned to you');
-  if (typeof status !== 'string' || !(BOARD_STATUSES as readonly string[]).includes(status)) throw new HttpError(400, 'Choose a status');
-  if (status === task.status) return;
-  if (isProductionStep(task.workflowStep)) {
-    if (status === 'IN_PROGRESS') return startTask({ id: req.user!.id, role: req.user!.role }, task.id);
-    throw new HttpError(409, 'Open the task to hand in your work: coordination reviews and approves it from there.');
-  }
-  await db
-    .update(tasks)
-    .set({ status: status as (typeof BOARD_STATUSES)[number], completedAt: status === 'COMPLETED' ? new Date() : null, completedBy: status === 'COMPLETED' ? req.user!.id : null, updatedAt: new Date() })
-    .where(eq(tasks.id, task.id));
-  await syncProjectFromTasks(task.projectId, req.user!.id);
 }
 
 /** On the project's team, or holding one of its tasks */
@@ -310,7 +285,7 @@ router.patch('/:id', requireTaskAccess('update'), async (req, res) => {
       .limit(1);
     if (!prev) return res.status(404).json({ message: 'Task not found' });
     if (authReq.ownWorkOnly) {
-      await moveOwnTask(authReq, prev, req.body?.status);
+      await moveOwnTask({ id: authReq.user!.id, role: authReq.user!.role }, prev, req.body?.status);
       const task = await findTaskWithRelations(id);
       res.json(toApi(task!));
       emitKanbanUpdated({ id });
@@ -444,7 +419,7 @@ router.patch('/:id/reorder', requireTaskAccess('update'), async (req, res) => {
       .limit(1);
     if (!current) return res.status(404).json({ message: 'Task not found' });
     if ((req as ScopedRequest).ownWorkOnly) {
-      await moveOwnTask(req as ScopedRequest, current, status);
+      await moveOwnTask({ id: (req as AuthRequest).user!.id, role: (req as AuthRequest).user!.role }, current, status);
       const task = await findTaskWithRelations(current.id);
       res.json(toApi(task!));
       emitKanbanUpdated({ id: current.id });

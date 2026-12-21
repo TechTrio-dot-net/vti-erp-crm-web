@@ -9,6 +9,7 @@ import { isSuperRole } from '../lib/erpPermissions';
 import { pick } from '../lib/scopes';
 import { toApi } from '../lib/serialize';
 import { sendEmail, welcomeUserTemplate } from '../services/emailService';
+import { canHaveExtraRoles, MAIN_ONLY_ROLES } from '../../lib/roles';
 import { siteUrl } from '../lib/publicUrl';
 import { loadErpUser, roleBySlug } from '../erp/context';
 
@@ -16,7 +17,7 @@ const router = Router();
 router.use(authMiddleware);
 router.param('id', uuidParam);
 
-const PUBLIC_COLUMNS = { id: true, name: true, username: true, email: true, role: true, initials: true, clientId: true } as const;
+const PUBLIC_COLUMNS = { id: true, name: true, username: true, email: true, role: true, extraRoles: true, initials: true, clientId: true } as const;
 const EDITABLE_FIELDS = ['name', 'username', 'email', 'role', 'initials', 'avatarUrl', 'clientId', 'isActive'] as const;
 
 router.get('/', requirePermission('employees', 'read'), async (req, res) => {
@@ -38,6 +39,7 @@ router.get('/', requirePermission('employees', 'read'), async (req, res) => {
         username: u.username,
         email: u.email,
         role: u.role,
+        extraRoles: u.extraRoles,
         initials: u.initials,
         isActive: u.isActive,
         lastLoginAt: u.lastLoginAt,
@@ -118,6 +120,7 @@ router.post('/', requirePermission('employees', 'create'), async (req, res) => {
 
     const finalRole = (role || 'TEAM_MEMBER') as Role;
     await assertAssignableRole((req as AuthRequest).user!.id, finalRole);
+    const extraRoles = await parseExtraRoles((req as AuthRequest).user!.id, finalRole, req.body?.extraRoles ?? [], []);
 
     const initials = String(name).split(' ').map((n: string) => n[0]).join('').slice(0, 2).toUpperCase();
     const plainPassword = password || 'changeme123';
@@ -129,6 +132,7 @@ router.post('/', requirePermission('employees', 'create'), async (req, res) => {
         email,
         passwordHash: await hashPassword(plainPassword),
         role: finalRole,
+        extraRoles,
         ...(finalRole === 'CLIENT' && pickColumns(users, { clientId }, ['clientId'])),
         initials,
       })
@@ -151,6 +155,7 @@ router.post('/', requirePermission('employees', 'create'), async (req, res) => {
       username: user.username,
       email: user.email,
       role: user.role,
+      extraRoles: user.extraRoles,
       initials: user.initials,
     });
   } catch (err) {
@@ -165,15 +170,19 @@ router.patch('/:id', requirePermission('employees', 'update'), async (req, res) 
     const updates: Partial<typeof users.$inferInsert> = pickColumns(users, req.body, EDITABLE_FIELDS);
     if (req.body?.password) updates.passwordHash = await hashPassword(String(req.body.password));
 
-    const [current] = await db.select({ role: users.role, isActive: users.isActive }).from(users).where(eq(users.id, id)).limit(1);
+    const [current] = await db.select({ role: users.role, extraRoles: users.extraRoles, isActive: users.isActive }).from(users).where(eq(users.id, id)).limit(1);
     if (!current) return res.status(404).json({ message: 'User not found' });
     const roleChanged = updates.role !== undefined && updates.role !== current.role;
     if (roleChanged) await assertAssignableRole(actorId, updates.role!);
-    if (id === actorId && (roleChanged || updates.isActive === false)) {
+    // Sent or not, the extra roles must still fit the main role (a Super Admin or client has none)
+    const extraRoles = await parseExtraRoles(actorId, updates.role ?? current.role, req.body?.extraRoles ?? current.extraRoles, current.extraRoles);
+    const extrasChanged = [...extraRoles].sort().join() !== [...current.extraRoles].sort().join();
+    if (extrasChanged) updates.extraRoles = extraRoles;
+    if (id === actorId && (roleChanged || extrasChanged || updates.isActive === false)) {
       return res.status(400).json({ message: 'You cannot change your own role or deactivate yourself' });
     }
     // A new password, a new role or a deactivation ends every session of that user
-    if (updates.passwordHash || roleChanged || (current.isActive && updates.isActive === false)) updates.tokensValidFrom = new Date();
+    if (updates.passwordHash || roleChanged || extrasChanged || (current.isActive && updates.isActive === false)) updates.tokensValidFrom = new Date();
 
     const [user] = await db
       .update(users)
@@ -185,6 +194,7 @@ router.patch('/:id', requirePermission('employees', 'update'), async (req, res) 
         username: users.username,
         email: users.email,
         role: users.role,
+        extraRoles: users.extraRoles,
         initials: users.initials,
         clientId: users.clientId,
       });
@@ -202,6 +212,16 @@ async function assertAssignableRole(actorId: string, role: string) {
   if (isSuperRole(role) && !(await loadErpUser(actorId))?.can('users.manage')) {
     throw new HttpError(403, 'You are not allowed to assign this role');
   }
+}
+
+/** The extra roles to store: known ones, without the main role; newly added ones must be assignable by the actor */
+async function parseExtraRoles(actorId: string, mainRole: string, value: unknown, current: string[]): Promise<string[]> {
+  if (!Array.isArray(value) || !value.every((v) => typeof v === 'string')) throw new HttpError(400, 'Choose valid extra roles');
+  if (!canHaveExtraRoles(mainRole)) return [];
+  const extras = [...new Set(value as string[])].filter((slug) => slug !== mainRole);
+  if (extras.some((slug) => MAIN_ONLY_ROLES.includes(slug))) throw new HttpError(400, 'Super Admin, Management and Client can only be the main role');
+  for (const slug of extras) if (!current.includes(slug)) await assertAssignableRole(actorId, slug);
+  return extras;
 }
 
 router.delete('/:id', requirePermission('employees', 'delete'), async (req, res) => {

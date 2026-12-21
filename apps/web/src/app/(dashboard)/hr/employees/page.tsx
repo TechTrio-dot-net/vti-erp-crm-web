@@ -1,5 +1,6 @@
 "use client";
 
+import { useRoles } from "@/lib/useRoles";
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -7,7 +8,6 @@ import { Pencil, Plus, Trash2 } from "lucide-react";
 import { api } from "@/lib/api";
 import { HR_ROLES, fmtDate, inr } from "@/lib/crm";
 import { useMe } from "@/lib/erp/me";
-import { useAuthStore } from "@/store/auth";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -43,7 +43,9 @@ const EMPTY: Form = {
 };
 
 export default function EmployeesPage() {
-  const role = useAuthStore((s) => s.user?.role);
+  const heldRoles = useRoles();
+  const role = heldRoles[0];
+  const isHr = heldRoles.some((r) => HR_ROLES.includes(r));
   const { can, isLoading: permissionsLoading } = useMe();
   const queryClient = useQueryClient();
   const [status, setStatus] = useState("active");
@@ -51,8 +53,8 @@ export default function EmployeesPage() {
   const [creating, setCreating] = useState(false);
   const [form, setForm] = useState<Form>(EMPTY);
 
-  const allowed = (role && HR_ROLES.includes(role)) || can("employees.view");
-  const canManage = (role && HR_ROLES.includes(role)) || can("employees.manage");
+  const allowed = isHr || can("employees.view");
+  const canManage = isHr || can("employees.manage");
 
   const { data, isLoading, isError } = useQuery({ queryKey: ["hr", "employees", status], queryFn: () => api<Employee[]>(`/hr/employees?status=${status}`), enabled: !!allowed });
   const { data: divisions } = useQuery({ queryKey: ["masters", "divisions"], queryFn: () => api<Array<{ id: string; name: string }>>("/masters/divisions") });

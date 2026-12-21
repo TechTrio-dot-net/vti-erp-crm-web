@@ -44,6 +44,7 @@ router.get('/auth/me', async (req, res) => {
       is_active: account.isActive,
       last_login_at: account.lastLoginAt?.toISOString() ?? null,
       role: user.role,
+      roles: user.roles,
       employee: account.employeeId
         ? {
             id: account.employeeId,

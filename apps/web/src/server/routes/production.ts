@@ -58,7 +58,7 @@ router.param('fileId', uuidParam);
 router.param('rawId', uuidParam);
 
 const PRODUCTION_STEPS = Object.keys(STEP_RULES);
-const viewerOf = (req: AuthRequest): Viewer => ({ id: req.user!.id, role: req.user!.role });
+const viewerOf = (req: AuthRequest): Viewer => ({ id: req.user!.id, role: req.user!.role, roles: req.user!.roles });
 
 /** Wraps a handler so thrown HttpErrors become responses */
 function handle(fallback: string, fn: (req: AuthRequest, res: Response) => Promise<unknown>) {
@@ -262,8 +262,8 @@ router.get(
     ]);
     const timing = await timingForTasks(active.map((t) => t.id));
     res.json({
-      role: req.user!.role,
-      roleLabel: PRODUCTION_ROLE_LABELS[req.user!.role] ?? req.user!.role,
+      role: req.user!.mainRole,
+      roleLabel: PRODUCTION_ROLE_LABELS[req.user!.mainRole] ?? req.user!.mainRole,
       counts,
       time,
       attendance: att,

@@ -1,10 +1,10 @@
 "use client";
 
+import { useActingRole, useRoles } from "@/lib/useRoles";
 import { useQuery } from "@tanstack/react-query";
 import { Download, WifiOff } from "lucide-react";
 import { api } from "@/lib/api";
 import { addDays, today, type Bdm, isCoordination, isBdm, isCrmAdmin, OUTCOME_LEGEND, STAGE_LEGEND, WON_LOST_LEGEND } from "@/lib/crm";
-import { useAuthStore } from "@/store/auth";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 
@@ -81,7 +81,7 @@ export function DateRangeFilter({ value, onChange }: { value: Range; onChange: (
 
 /** BDM picker — admins only; BDMs always see their own data */
 export function BdmSelect({ value, onChange, allLabel = "All BDMs", includeUnassigned = false }: { value: string; onChange: (v: string) => void; allLabel?: string; includeUnassigned?: boolean }) {
-  const role = useAuthStore((s) => s.user?.role);
+  const role = useActingRole("crm");
   const { data: bdms } = useBdms();
   if (role === "SALES") return null;
   return (
@@ -255,8 +255,8 @@ export function StatusLegend({ of = "stage" }: { of?: "stage" | "outcome" | "won
 
 /** CRM admins only; `coordination` also lets the coordination role in (lost leads, weekly targets) */
 export function AdminOnly({ children, coordination = false, bdm = false }: { children: React.ReactNode; coordination?: boolean; bdm?: boolean }) {
-  const role = useAuthStore((s) => s.user?.role);
-  if (!isCrmAdmin(role) && !(coordination && isCoordination(role)) && !(bdm && isBdm(role))) {
+  const allowed = useRoles().some((role) => isCrmAdmin(role) || (coordination && isCoordination(role)) || (bdm && isBdm(role)));
+  if (!allowed) {
     return <ErrorState message="This page is only available to CRM admins" />;
   }
   return <>{children}</>;

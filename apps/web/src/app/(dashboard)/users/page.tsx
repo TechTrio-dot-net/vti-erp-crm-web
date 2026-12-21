@@ -4,6 +4,7 @@ import { useState, useCallback } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
+import { canHaveExtraRoles, MAIN_ONLY_ROLES } from "@/lib/roles";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -22,6 +23,7 @@ type User = {
   username: string;
   email: string | null;
   role: string;
+  extraRoles: string[];
   initials?: string;
   isActive: boolean;
   lastLoginAt: string | null;
@@ -35,6 +37,7 @@ type FormState = {
   email: string;
   password: string;
   role: string;
+  extraRoles: string[];
   /** "active" | "inactive" */
   status: string;
 };
@@ -45,6 +48,7 @@ const EMPTY_FORM: FormState = {
   email: "",
   password: "",
   role: "TEAM_MEMBER",
+  extraRoles: [],
   status: "active",
 };
 
@@ -94,7 +98,8 @@ function validateForm(form: FormState, isEdit: boolean): string | null {
 // ── UserForm defined OUTSIDE the page component to prevent focus loss ──────
 interface UserFormProps {
   form: FormState;
-  onChange: (field: keyof FormState, value: string) => void;
+  onChange: (field: Exclude<keyof FormState, "extraRoles">, value: string) => void;
+  onToggleRole: (slug: string) => void;
   isEdit: boolean;
   showPassword: boolean;
   onTogglePassword: () => void;
@@ -102,7 +107,10 @@ interface UserFormProps {
   roles: Array<{ value: string; label: string }>;
 }
 
-function UserForm({ form, onChange, isEdit, showPassword, onTogglePassword, error, roles }: UserFormProps) {
+/** The extra roles to save: none of the main role itself, nor for roles that stand alone */
+const extrasOf = (form: FormState) => (canHaveExtraRoles(form.role) ? form.extraRoles.filter((r) => r !== form.role) : []);
+
+function UserForm({ form, onChange, onToggleRole, isEdit, showPassword, onTogglePassword, error, roles }: UserFormProps) {
   return (
     <div className="space-y-4">
       <div className="grid grid-cols-2 gap-3">
@@ -169,7 +177,7 @@ function UserForm({ form, onChange, isEdit, showPassword, onTogglePassword, erro
         </div>
 
         <div className="space-y-1.5 col-span-2">
-          <Label htmlFor="u-role">Role</Label>
+          <Label htmlFor="u-role">Main role</Label>
           <select
             id="u-role"
             value={form.role}
@@ -183,6 +191,21 @@ function UserForm({ form, onChange, isEdit, showPassword, onTogglePassword, erro
           </select>
           <p className="text-xs text-muted-foreground">Manage what each role can do under Roles &amp; Permissions.</p>
         </div>
+
+        {canHaveExtraRoles(form.role) && (
+          <fieldset className="space-y-1.5 col-span-2">
+            <legend className="text-sm font-medium">Extra roles <span className="font-normal text-muted-foreground text-xs">(optional)</span></legend>
+            <div className="grid grid-cols-2 gap-x-3 gap-y-1.5 max-h-40 overflow-y-auto rounded-lg border border-input p-3">
+              {roles.filter((r) => r.value !== form.role && !MAIN_ONLY_ROLES.includes(r.value)).map((r) => (
+                <label key={r.value} className="flex items-center gap-2 text-sm">
+                  <input type="checkbox" className="size-4 accent-primary" checked={form.extraRoles.includes(r.value)} onChange={() => onToggleRole(r.value)} />
+                  {r.label}
+                </label>
+              ))}
+            </div>
+            <p className="text-xs text-muted-foreground">Adds the access and menu pages of these roles. BDM lists, lead rotation, task assignment and reports use the main role only.</p>
+          </fieldset>
+        )}
 
         {isEdit && (
           <div className="space-y-1.5 col-span-2">
@@ -225,6 +248,11 @@ export default function UsersPage() {
 
   const handleChange = useCallback((field: keyof FormState, value: string) => {
     setForm((prev) => ({ ...prev, [field]: value }));
+    setFormError("");
+  }, []);
+
+  const handleToggleRole = useCallback((slug: string) => {
+    setForm((prev) => ({ ...prev, extraRoles: prev.extraRoles.includes(slug) ? prev.extraRoles.filter((r) => r !== slug) : [...prev.extraRoles, slug] }));
     setFormError("");
   }, []);
 
@@ -299,7 +327,7 @@ export default function UsersPage() {
 
   const openEdit = (u: User) => {
     setEditingUser(u);
-    setForm({ name: u.name, username: u.username, email: u.email ?? "", password: "", role: u.role, status: u.isActive ? "active" : "inactive" });
+    setForm({ name: u.name, username: u.username, email: u.email ?? "", password: "", role: u.role, extraRoles: u.extraRoles ?? [], status: u.isActive ? "active" : "inactive" });
     setFormError("");
     setShowPassword(false);
     setEditOpen(true);
@@ -315,6 +343,7 @@ export default function UsersPage() {
       email: form.email.trim() || null,
       password: form.password || undefined,
       role: form.role,
+      extraRoles: extrasOf(form),
     });
   };
 
@@ -328,6 +357,7 @@ export default function UsersPage() {
       username: form.username.trim(),
       email: form.email.trim() || null,
       role: form.role,
+      extraRoles: extrasOf(form),
       isActive: form.status === "active",
     };
     if (form.password) body.password = form.password;
@@ -403,6 +433,7 @@ export default function UsersPage() {
                       <span className={`badge ${ROLE_BADGE[u.role] || "badge-gray"}`}>
                         {roleName(u.role)}
                       </span>
+                      {u.extraRoles?.map((r) => <span key={r} className="badge badge-gray ml-1" title="Extra role">+ {roleName(r)}</span>)}
                     </td>
                     <td className="text-sm text-muted-foreground whitespace-nowrap">
                       {u.lastLoginAt ? new Date(u.lastLoginAt).toLocaleString("en-IN", { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "Never"}
@@ -446,6 +477,7 @@ export default function UsersPage() {
             <UserForm
               form={form}
               onChange={handleChange}
+              onToggleRole={handleToggleRole}
               isEdit={false}
               showPassword={showPassword}
               onTogglePassword={() => setShowPassword((v) => !v)}
@@ -477,6 +509,7 @@ export default function UsersPage() {
             <UserForm
               form={form}
               onChange={handleChange}
+              onToggleRole={handleToggleRole}
               isEdit={true}
               showPassword={showPassword}
               onTogglePassword={() => setShowPassword((v) => !v)}

@@ -1,14 +1,19 @@
 import { and, asc, desc, eq, gte, isNotNull, isNull, lte, ne, sql, type SQL } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import { db } from '../db/index';
-import { activities, projects, roles, services, taskOverdueReasons, tasks, users, type OverdueReasonStatus, type TaskPriority } from '../db/schema';
+import { activities, projects, roles, services, taskOverdueReasons, tasks, users, type OverdueReasonStatus, type TaskPriority, type TaskStatus } from '../db/schema';
 import { HttpError, optionalId } from '../lib/http';
 import { todayLocal } from '../lib/crm';
 import { dayIn, endOfDay, startOfDay } from '../erp/time';
 import { emitKanbanUpdated } from '../lib/realtime';
 import { background } from '../lib/background';
 import { seesAllProjects } from '../lib/menuAccess';
+import { syncProjectFromTasks } from '../lib/projectSync';
+import { statusHistory, timingForTasks } from '../lib/taskTiming';
 import { notifyUsers } from './activityService';
+import { startTask } from './production';
+import { isProductionStep } from '../../lib/production';
+import { STEP_LABELS } from '../../lib/projectWorkflow';
 import {
   DUE_SOON_HOURS,
   TASK_PRIORITIES,
@@ -235,7 +240,7 @@ const hasReason = sql<boolean>`EXISTS (SELECT 1 FROM task_overdue_reasons r WHER
  * The deadline was missed (now, or before the task was completed) and no reason has been given for it yet. Tasks
  * completed before the board existed (no completedBy) aren't asked about.
  */
-const reasonRequiredSql = sql<boolean>`(${tasks.deadline} IS NOT NULL
+export const reasonRequiredSql = sql<boolean>`(${tasks.deadline} IS NOT NULL
   AND ${tasks.archivedAt} IS NULL
   AND (${tasks.status} <> 'COMPLETED' AND ${tasks.deadline} < now()
     OR ${tasks.status} = 'COMPLETED' AND ${tasks.completedBy} IS NOT NULL AND ${tasks.completedAt} > ${tasks.deadline})
@@ -400,8 +405,10 @@ export async function getTaskDetail(actor: Actor, id: string) {
   const task = await loadTask(id);
   requireTaskPermission(actor, task, 'canView', '');
   const reviewer = alias(users, 'reviewer');
-  const [shaped, reasons, history] = await Promise.all([
+  const [shaped, timing, statuses, reasons, history] = await Promise.all([
     readTask(actor, id),
+    timingForTasks([id]),
+    statusHistory(id),
     db
       .select({
         id: taskOverdueReasons.id,
@@ -430,7 +437,7 @@ export async function getTaskDetail(actor: Actor, id: string) {
       .orderBy(desc(activities.createdAt))
       .limit(200),
   ]);
-  return { ...shaped, reasons, history };
+  return { ...shaped, timeTracking: timing.get(id), statusHistory: statuses, reasons, history };
 }
 
 /** Role names from the roles table, falling back to the slug */
@@ -706,42 +713,143 @@ export async function updateTask(actor: Actor, id: string, body: Record<string, 
   return readTask(actor, id);
 }
 
-export async function setCompleted(actor: Actor, id: string, completed: boolean) {
+const TASK_STATUSES = ['BACKLOG', 'TO_DO', 'IN_PROGRESS', 'REVIEW', 'REVISION', 'COMPLETED'] as const;
+
+export function parseStatus(value: unknown): TaskStatus {
+  if (!(TASK_STATUSES as readonly unknown[]).includes(value)) throw new HttpError(400, 'Choose a status');
+  return value as TaskStatus;
+}
+
+/** The columns a status change writes; the completion goes with the status */
+export const statusValues = (status: TaskStatus, actorId: string, now: Date) => ({
+  status,
+  completedAt: status === 'COMPLETED' ? now : null,
+  completedBy: status === 'COMPLETED' ? actorId : null,
+  updatedAt: now,
+});
+
+/** Tells whoever gave the task that it is done */
+export function notifyCompleted(actor: Actor, task: { id: string; title: string; assignedTo: string | null; assignedBy: string | null; createdBy: string | null }, at: Date) {
+  const giver = task.assignedBy ?? task.createdBy;
+  if (!giver || giver === actor.id) return;
+  notifyLater('completion', async () =>
+    notifyUsers([giver], {
+      title: 'Task completed',
+      body: `${await nameOf(actor.id)} completed "${task.title}"`,
+      type: 'task-completed',
+      link: boardLink(task.id, task.assignedTo, giver),
+      dedupeKey: `etask-done:${task.id}:${at.toISOString()}`,
+    })
+  );
+}
+
+/** Sets a general task's status; every board shows it in the column of that status */
+async function changeStatus(actor: Actor, id: string, next: (current: TaskStatus) => TaskStatus) {
   const outcome = await db.transaction(async (tx) => {
     const task = await loadTask(id, tx, true);
-    requireTaskPermission(actor, task, 'canComplete', "You can't complete this task");
+    requireTaskPermission(actor, task, 'canComplete', "You can't change this task's status");
     if (task.archivedAt) throw new HttpError(409, 'This task is archived');
-    const isDone = task.status === 'COMPLETED';
-    if (isDone === completed) return { task, changed: false };
+    const status = next(task.status);
+    if (status === task.status) return null;
     const now = new Date();
-    await tx
-      .update(tasks)
-      .set(completed ? { status: 'COMPLETED', completedAt: now, completedBy: actor.id, updatedAt: now } : { status: 'TO_DO', completedAt: null, completedBy: null, updatedAt: now })
-      .where(eq(tasks.id, id));
+    await tx.update(tasks).set(statusValues(status, actor.id, now)).where(eq(tasks.id, id));
     await logTaskActivity(tx, task, actor.id, [
-      completed
+      status === 'COMPLETED'
         ? { action: 'task.completed', at: now, late: !!task.deadline && task.deadline < now }
-        : { action: 'task.reopened', from: task.completedAt, previousCompletedBy: task.completedBy },
+        : task.status === 'COMPLETED'
+          ? { action: 'task.reopened', from: task.completedAt, previousCompletedBy: task.completedBy, to: status }
+          : { action: 'task.status_changed', from: task.status, to: status },
     ]);
-    return { task, changed: true, at: now };
+    return { task, status, now };
   });
-  if (outcome.changed) {
+  if (outcome) {
     emitKanbanUpdated({ id });
-    const { task } = outcome;
-    const giver = task.assignedBy ?? task.createdBy;
-    if (completed && giver && giver !== actor.id) {
-      notifyLater('completion', async () =>
-        notifyUsers([giver], {
-          title: 'Task completed',
-          body: `${await nameOf(actor.id)} completed "${task.title}"`,
-          type: 'task-completed',
-          link: boardLink(id, task.assignedTo, giver),
-          dedupeKey: `etask-done:${id}:${outcome.at!.toISOString()}`,
-        })
-      );
-    }
+    if (outcome.status === 'COMPLETED') notifyCompleted(actor, outcome.task, outcome.now);
   }
   return readTask(actor, id);
+}
+
+/** Ticking a task completes it; unticking a completed one puts it back in To-Do */
+export const setCompleted = (actor: Actor, id: string, completed: boolean) =>
+  changeStatus(actor, id, (current) => (completed ? 'COMPLETED' : current === 'COMPLETED' ? 'TO_DO' : current));
+
+/**
+ * Anyone but admins and coordination moves only their own tasks, and only the status. A production step keeps My
+ * Production's rules: it can be started here (same checks and clock as the Start button), while handing work in and
+ * approval happen on the task's own page, where the deliverable is attached and coordination reviews it.
+ */
+export async function moveOwnTask(
+  actor: Actor,
+  task: { id: string; status: string; assignedTo: string | null; projectId: string | null; workflowStep: string | null },
+  value: unknown
+): Promise<void> {
+  if (task.assignedTo !== actor.id) throw new HttpError(403, 'This task is not assigned to you');
+  const status = parseStatus(value);
+  if (status === task.status) return;
+  if (isProductionStep(task.workflowStep)) {
+    if (status === 'IN_PROGRESS') return startTask(actor, task.id);
+    throw new HttpError(409, 'Open the task to hand in your work: coordination reviews and approves it from there.');
+  }
+  await db.update(tasks).set(statusValues(status, actor.id, new Date())).where(eq(tasks.id, task.id));
+  await syncProjectFromTasks(task.projectId, actor.id);
+}
+
+// ─── The four-column Task Board ──────────────────────────────────────────────
+
+/** Finished tasks stay in Completed this long, or until a missed deadline has been explained */
+const COMPLETED_VISIBLE_DAYS = 30;
+
+/** Everything assigned to the actor: their personal tasks and any project step they were given */
+export async function getStatusBoard(actor: Actor) {
+  const cutoff = new Date(Date.now() - COMPLETED_VISIBLE_DAYS * 86_400_000);
+  const rows = await taskSelect()
+    .where(
+      and(
+        eq(tasks.assignedTo, actor.id),
+        isNull(tasks.archivedAt),
+        sql`(${tasks.status} <> 'COMPLETED' OR coalesce(${tasks.completedAt}, ${tasks.updatedAt}) >= ${cutoff} OR (${isGeneral} AND ${reasonRequiredSql}))`
+      )
+    )
+    .orderBy(
+      sql`CASE WHEN ${tasks.status} = 'COMPLETED' THEN NULL ELSE ${tasks.deadline} END ASC NULLS LAST`,
+      desc(sql`coalesce(${tasks.completedAt}, ${tasks.createdAt})`)
+    )
+    .limit(BOARD_LIMIT);
+  const timing = await timingForTasks(rows.map((r) => r.task.id));
+  const now = Date.now();
+  return {
+    canAddTask: hasOwnTaskBoard(actor.role),
+    tasks: rows.map((r) => {
+      const { workflowStep: step } = r.task;
+      const shaped = shapeTask(r, actor, now);
+      return {
+        ...shaped,
+        // Reasons belong to personal tasks; a project step has none
+        reasonRequired: !step && shaped.reasonRequired,
+        step,
+        stepLabel: step ? STEP_LABELS[step] ?? step : null,
+        /** Production steps are handed in on their own page */
+        productionStep: isProductionStep(step),
+        timeTracking: timing.get(r.task.id)!,
+      };
+    }),
+  };
+}
+
+/** Moves one of the board's cards: a personal task, or the actor's own project step */
+export async function setStatus(actor: Actor, id: string, value: unknown) {
+  const status = parseStatus(value);
+  const [task] = await db
+    .select({ id: tasks.id, status: tasks.status, assignedTo: tasks.assignedTo, projectId: tasks.projectId, workflowStep: tasks.workflowStep })
+    .from(tasks)
+    .where(eq(tasks.id, id))
+    .limit(1);
+  if (!task) throw new HttpError(404, 'Task not found');
+  if (task.workflowStep) {
+    await moveOwnTask(actor, task, status);
+    emitKanbanUpdated({ id });
+  } else await changeStatus(actor, id, () => status);
+  return { id, status };
 }
 
 /**

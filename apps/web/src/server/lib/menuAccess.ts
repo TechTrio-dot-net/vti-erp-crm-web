@@ -1,7 +1,7 @@
 import type { NextFunction, Response } from 'express';
-import type { AuthRequest } from './auth';
+import { actAs, areaOf, type AuthRequest } from './auth';
 import { hasPermission, type Action, type Resource } from './permissions';
-import { permissionsForRole } from '../erp/context';
+import { permissionsForRoles } from '../erp/context';
 
 /**
  * Pages ticked under "Menu" in Admin → Roles & Permissions (nav.* slugs) also open the API behind them,
@@ -12,9 +12,9 @@ import { permissionsForRole } from '../erp/context';
 
 export type ScopedRequest = AuthRequest & { ownWorkOnly?: boolean };
 
-/** Whether the role holds the menu permission, e.g. nav.tasks */
-export async function hasMenuGrant(role: string, slug: string): Promise<boolean> {
-  const { permissions } = await permissionsForRole(role);
+/** Whether any of the roles holds the menu permission, e.g. nav.tasks */
+export async function hasMenuGrant(roles: string[], slug: string): Promise<boolean> {
+  const { permissions } = await permissionsForRoles(roles);
   return permissions.includes(slug);
 }
 
@@ -25,9 +25,9 @@ export function requireAccessOrMenu(resource: Resource, action: Action, menuSlug
       res.status(401).json({ message: 'Not authenticated' });
       return;
     }
-    if (hasPermission(req.user.role, resource, action)) return next();
+    if (actAs(req, (role) => hasPermission(role, resource, action), areaOf(resource))) return next();
     try {
-      if (await hasMenuGrant(req.user.role, menuSlug)) {
+      if (await hasMenuGrant(req.user.roles, menuSlug)) {
         req.ownWorkOnly = true;
         return next();
       }
@@ -56,14 +56,14 @@ export function requireTaskAccess(action: 'read' | 'update') {
       return;
     }
     const role = req.user.role;
-    if (canManageTasks(role)) return next();
+    if (actAs(req, canManageTasks)) return next();
     if (role === 'CLIENT') {
       if (hasPermission(role, 'tasks', action)) return next();
       res.status(403).json({ message: 'Forbidden: insufficient permissions' });
       return;
     }
     try {
-      if (hasPermission(role, 'tasks', 'read') || (await hasMenuGrant(role, 'nav.tasks'))) {
+      if (actAs(req, (held) => hasPermission(held, 'tasks', 'read')) || (await hasMenuGrant(req.user.roles, 'nav.tasks'))) {
         req.ownWorkOnly = true;
         return next();
       }
@@ -85,7 +85,7 @@ export function requireTaskManager(req: ScopedRequest, res: Response, next: Next
     res.status(401).json({ message: 'Not authenticated' });
     return;
   }
-  if (!canManageTasks(req.user.role)) {
+  if (!actAs(req, canManageTasks)) {
     res.status(403).json({ message: 'Only admins, project managers and coordination can create or assign tasks' });
     return;
   }

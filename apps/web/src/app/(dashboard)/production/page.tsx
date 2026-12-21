@@ -1,10 +1,10 @@
 "use client";
 
+import { useActingRole } from "@/lib/useRoles";
 import { useRouter } from "next/navigation";
 import { useQuery } from "@tanstack/react-query";
 import { AlertTriangle, CalendarDays, CheckCircle2, Eye, Hourglass, ListTodo, PlayCircle, RotateCcw, Timer } from "lucide-react";
 import { api } from "@/lib/api";
-import { useAuthStore } from "@/store/auth";
 import { canMonitorProduction } from "@/lib/production";
 import { isPathEnabled } from "@/lib/modules";
 import { STEP_LABELS } from "@/lib/projectWorkflow";
@@ -29,7 +29,7 @@ type Dashboard = {
  */
 export default function MyProductionPage() {
   const router = useRouter();
-  const role = useAuthStore((s) => s.user?.role ?? "");
+  const role = useActingRole("work");
 
   const dash = useQuery({
     queryKey: ["production", "me", "dashboard"],

@@ -1,5 +1,6 @@
 "use client";
 
+import { useRoles } from "@/lib/useRoles";
 import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Plus, Search, Play, Square } from "lucide-react";
@@ -26,6 +27,7 @@ export function CrmTopBar() {
     enabled: submitted.length >= 2,
   });
 
+  const roles = useRoles();
   useEffect(() => {
     const onClick = (e: MouseEvent) => {
       if (!boxRef.current?.contains(e.target as Node)) setOpen(false);
@@ -34,10 +36,11 @@ export function CrmTopBar() {
     return () => document.removeEventListener("mousedown", onClick);
   }, []);
 
-  if (!user || !CRM_ROLES.includes(user.role)) return null;
+  if (!user || !roles.some((r) => CRM_ROLES.includes(r))) return null;
 
   return (
     <div className="flex items-center gap-2 flex-1 justify-end">
+      {/* Lead rotation is for people whose main role is BDM */}
       {isBdm(user.role) && <RotationSwitch userId={user.id} />}
       <div ref={boxRef} className="relative w-full max-w-xs">
         <form

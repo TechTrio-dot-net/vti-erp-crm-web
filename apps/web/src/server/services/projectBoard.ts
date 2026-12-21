@@ -21,6 +21,7 @@ import { inBdmProjects } from '../lib/scopes';
 import { itemDeadline } from '../lib/projectSync';
 import { visibleProjects, workScopeOf, type WorkScope } from '../lib/workScope';
 import { notifyUsers } from './activityService';
+import { notifyCompleted, reasonRequiredSql, statusValues } from './employeeTasks';
 import { PRODUCTION_ROLE_LABELS, rolesForStep } from '../../lib/production';
 import { STEP_LABELS, orderSteps } from '../../lib/projectWorkflow';
 import {
@@ -28,6 +29,7 @@ import {
   PROJECT_BOARD_STAGES,
   PROJECT_BOARD_STAGE_LABELS,
   STAGE_STEPS,
+  STAGE_TASK_STATUS,
   TOP_ROLES,
   canManageRole,
   canManageTaskBoards,
@@ -68,6 +70,21 @@ function scopeFor(actor: Actor): WorkScope {
   if (actor.role === 'CLIENT') throw new HttpError(403, 'Forbidden');
   return workScopeOf(actor.role);
 }
+
+/**
+ * The column of a manual task follows its status, however that was changed (the task dialog, a tick, another board).
+ * Only work in progress has a choice of columns: where the card was dragged, else the assignee's kind of work.
+ */
+const taskStageSql = (assigneeRole: SQL) => sql<ProjectBoardStageKey>`(CASE ${tasks.status}
+  WHEN 'COMPLETED' THEN 'COMPLETED'
+  WHEN 'REVIEW' THEN 'CLIENT_APPROVAL'
+  WHEN 'REVISION' THEN 'CHANGES'
+  WHEN 'IN_PROGRESS' THEN CASE
+    WHEN ${tasks.boardStage} IN ('SCRIPT', 'SHOOT', 'EDIT') THEN ${tasks.boardStage}
+    WHEN ${assigneeRole} = 'SCRIPT_WRITER' THEN 'SCRIPT'
+    WHEN ${assigneeRole} IN ('VIDEOGRAPHER', 'ARTIST') THEN 'SHOOT'
+    ELSE 'EDIT' END
+  ELSE 'TO_DO' END)`;
 
 const escapeLike = (s: string) => s.replace(/[%_\\]/g, (c) => '\\' + c);
 
@@ -263,6 +280,7 @@ export type TaskCard = {
   projectName: string | null;
   serviceName: string | null;
   pendingReason: string | null;
+  reasonRequired: boolean;
   allowedStages: ProjectBoardStageKey[];
 };
 
@@ -427,7 +445,7 @@ export async function getBoard(actor: Actor, options: { search?: string }) {
   const assignee = alias(users, 'assignee');
   const assigneeRole = sql`${assignee.role}`;
   const latestReason = sql<string | null>`(SELECT r.reason FROM task_overdue_reasons r WHERE r.task_id = ${tasks.id} ORDER BY r.created_at DESC LIMIT 1)`;
-  const stageExpr = sql<string>`coalesce(${tasks.boardStage}, 'TO_DO')`;
+  const stageExpr = taskStageSql(assigneeRole);
   const manual = await db
     .select({
       id: tasks.id,
@@ -443,6 +461,7 @@ export async function getBoard(actor: Actor, options: { search?: string }) {
       assigneeName: assignee.name,
       assigneeRole: assignee.role,
       pendingReason: latestReason,
+      reasonRequired: reasonRequiredSql,
     })
     .from(tasks)
     .leftJoin(assignee, eq(assignee.id, tasks.assignedTo))
@@ -454,7 +473,8 @@ export async function getBoard(actor: Actor, options: { search?: string }) {
         sql`${tasks.archivedAt} IS NULL`,
         manualTaskScope(actor, scope, assigneeRole),
         sql`(${projects.id} IS NULL OR ${projects.projectStatus} <> 'ON_HOLD')`,
-        sql`(${stageExpr} <> 'COMPLETED' OR coalesce(${tasks.boardStageUpdatedAt}, ${tasks.updatedAt}) >= ${recentCutoff})`,
+        sql`(${tasks.status} <> 'COMPLETED' OR coalesce(${tasks.completedAt}, ${tasks.updatedAt}) >= ${recentCutoff}
+          OR (${tasks.assignedTo} = ${actor.id} AND ${reasonRequiredSql}))`,
         pattern ? sql`(${tasks.title} ILIKE ${pattern} OR ${projects.projectName} ILIKE ${pattern} OR ${assignee.name} ILIKE ${pattern})` : undefined
       )
     )
@@ -466,7 +486,7 @@ export async function getBoard(actor: Actor, options: { search?: string }) {
       key: `t:${t.id}`,
       id: t.id,
       title: t.title,
-      stage: t.stage as ProjectBoardStageKey,
+      stage: t.stage,
       status: t.status,
       completed: t.status === 'COMPLETED',
       priority: t.priority,
@@ -476,6 +496,7 @@ export async function getBoard(actor: Actor, options: { search?: string }) {
       projectName: t.projectName,
       serviceName: t.serviceName,
       pendingReason: t.status !== 'COMPLETED' ? t.pendingReason : null,
+      reasonRequired: t.reasonRequired,
       allowedStages: MANUAL_TASK_STAGES,
     });
   }
@@ -987,14 +1008,14 @@ export async function startDeliverables(actor: Actor, projectId: string, body: {
   return { projectId, stage, itemNos: moved };
 }
 
-/** Moves a manual task card. Only its column changes: its status, assignee and deadline stay as they are. */
+/** Moves a manual task card and gives the task the status of that column; its assignee and deadline stay as they are. */
 export async function moveTask(actor: Actor, taskId: string, body: { stage?: unknown; fromStage?: unknown; note?: unknown }) {
   const { anyCard } = cardMover(actor);
   const stage = parseStage(body.stage);
   const note = parseNote(body.note);
   const result = await db.transaction(async (tx) => {
     const [t] = await tx
-      .select({ id: tasks.id, title: tasks.title, projectId: tasks.projectId, step: tasks.workflowStep, stage: tasks.boardStage, assignedTo: tasks.assignedTo, archivedAt: tasks.archivedAt })
+      .select({ id: tasks.id, title: tasks.title, projectId: tasks.projectId, step: tasks.workflowStep, status: tasks.status, assignedTo: tasks.assignedTo, assignedBy: tasks.assignedBy, createdBy: tasks.createdBy, archivedAt: tasks.archivedAt, stage: taskStageSql(sql`(SELECT u.role FROM users u WHERE u.id = ${tasks.assignedTo})`) })
       .from(tasks)
       .where(eq(tasks.id, taskId))
       .for('update')
@@ -1007,13 +1028,17 @@ export async function moveTask(actor: Actor, taskId: string, body: { stage?: unk
       const [assignee] = await tx.select({ role: users.role }).from(users).where(eq(users.id, t.assignedTo)).limit(1);
       if (!canManageRole(actor.role, assignee?.role)) throw new HttpError(403, "You can't move this person's tasks");
     }
-    const from = (t.stage ?? 'TO_DO') as ProjectBoardStageKey;
+    const from = t.stage;
     if (isProjectBoardStage(body.fromStage) && body.fromStage !== from) {
       throw new HttpError(409, `Someone else already moved it to ${PROJECT_BOARD_STAGE_LABELS[from]}. The board has been refreshed.`);
     }
-    if (from === stage) return { moved: false, from, projectId: t.projectId };
+    if (from === stage) return { moved: false as const, from, projectId: t.projectId };
     const now = new Date();
-    await tx.update(tasks).set({ boardStage: stage, boardStageUpdatedAt: now, boardStageUpdatedBy: actor.id }).where(eq(tasks.id, taskId));
+    const status = STAGE_TASK_STATUS[stage];
+    await tx
+      .update(tasks)
+      .set({ boardStage: stage, boardStageUpdatedAt: now, boardStageUpdatedBy: actor.id, ...(status !== t.status && statusValues(status, actor.id, now)) })
+      .where(eq(tasks.id, taskId));
     await tx.insert(projectStageTransitions).values({ projectId: t.projectId, taskId, fromStage: from, toStage: stage, movedBy: actor.id, progress: {}, note });
     await tx.insert(activities).values({
       projectId: t.projectId,
@@ -1023,8 +1048,9 @@ export async function moveTask(actor: Actor, taskId: string, body: { stage?: unk
       actorId: actor.id,
       metadata: { description: t.title, from, to: stage, fromLabel: PROJECT_BOARD_STAGE_LABELS[from], toLabel: PROJECT_BOARD_STAGE_LABELS[stage], ...(note && { note }) },
     });
-    return { moved: true, from, projectId: t.projectId };
+    return { moved: true as const, from, projectId: t.projectId, task: t, now };
   });
+  if (result.moved && stage === 'COMPLETED') notifyCompleted(actor, result.task, result.now);
   if (result.moved) emitKanbanUpdated({ id: taskId, ...(result.projectId && { projectId: result.projectId }) });
   return { id: taskId, stage, from: result.from, moved: result.moved };
 }

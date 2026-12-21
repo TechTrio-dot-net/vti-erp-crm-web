@@ -3,7 +3,7 @@ import { and, desc, eq, getTableColumns, gte, inArray, isNull, lte, or, sql, typ
 import { db } from '../db/index';
 import { activeTimers, projects, tasks, taskStatusPeriods, timeEntries } from '../db/schema';
 import { STEP_RULES } from '../../lib/production';
-import { authMiddleware, requireRole, AuthRequest } from '../lib/auth';
+import { actAs, authMiddleware, requireRole, AuthRequest } from '../lib/auth';
 import { HttpError, optionalDate, optionalId, sendError, uuidParam } from '../lib/http';
 import { pick } from '../lib/scopes';
 import { toApi } from '../lib/serialize';
@@ -74,7 +74,7 @@ async function productionSessions(userId: string, query: AuthRequest['query']) {
 const entryRelations = { user: pick.userName, task: pick.taskTitle, project: pick.projectName } as const;
 
 function requireTimerAccess(req: AuthRequest, res: Response, next: () => void) {
-  if (!req.user?.role || !TIMER_ROLES.includes(req.user.role as typeof TIMER_ROLES[number])) {
+  if (!actAs(req, (role) => (TIMER_ROLES as readonly string[]).includes(role))) {
     res.status(403).json({ message: 'Forbidden' });
     return;
   }

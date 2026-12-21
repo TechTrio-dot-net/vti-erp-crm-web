@@ -1,7 +1,7 @@
 import { sql, type SQL } from 'drizzle-orm';
 import type { PgColumn } from 'drizzle-orm/pg-core';
 import type { Request, Response, NextFunction } from 'express';
-import type { AuthRequest } from './auth';
+import { actAs, type AuthRequest } from './auth';
 import { HttpError } from './http';
 
 /** Business day boundaries (reports bucket by local date, not UTC) */
@@ -25,8 +25,7 @@ export const isCrmAdmin = (role?: string) => !!role && CRM_ADMIN_ROLES.includes(
 
 function requireRoles(roles: string[]) {
   return (req: Request, res: Response, next: NextFunction): void => {
-    const role = (req as AuthRequest).user?.role;
-    if (!role || !roles.includes(role)) {
+    if (!actAs(req as AuthRequest, (role) => roles.includes(role), 'crm')) {
       res.status(403).json({ message: 'Forbidden' });
       return;
     }
@@ -44,15 +43,17 @@ export const requireSuperAdmin = requireRoles(['SUPER_ADMIN']);
 
 /** CRM roles pass; coordination may only make the read-only requests in COORDINATION_CRM_READS */
 export function requireCrm(req: Request, res: Response, next: NextFunction): void {
-  const role = (req as AuthRequest).user?.role;
   const path = (req.baseUrl + req.path).replace(/^\/api\/crm/, '');
-  if (isCoordination(role) && req.method === 'GET' && COORDINATION_CRM_READS.some((re) => re.test(path))) return next();
+  const user = (req as AuthRequest).user;
+  // Someone who is also a CRM admin or project manager keeps that wider access
+  const wider = !!user?.roles.some((role) => role !== BDM_ROLE && CRM_ROLES.includes(role));
+  if (!wider && req.method === 'GET' && COORDINATION_CRM_READS.some((re) => re.test(path)) && actAs(req as AuthRequest, isCoordination)) return next();
   requireRoles(CRM_ROLES)(req, res, next);
 }
 
 /** CRM admin reports that coordination may also read (lost leads, weekly targets) */
 export function requireCrmAdminOrCoordination(req: Request, res: Response, next: NextFunction): void {
-  if (isCoordination((req as AuthRequest).user?.role)) return next();
+  if (actAs(req as AuthRequest, (role) => isCrmAdmin(role) || isCoordination(role))) return next();
   requireCrmAdmin(req, res, next);
 }
 export const requireHr = requireRoles(HR_ROLES);

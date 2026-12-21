@@ -1,5 +1,6 @@
 "use client";
 
+import { useActingRole } from "@/lib/useRoles";
 import { useState } from "react";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
@@ -17,7 +18,6 @@ import { Icon } from "@/components/erp/ui/Icon";
 import { Spinner } from "@/components/erp/ui/Spinner";
 import { useToast } from "@/components/erp/ui/Toast";
 import { CRM_ROLES } from "@/lib/crm";
-import { useAuthStore } from "@/store/auth";
 import { useCrmUi } from "@/store/crm";
 import { LeadQualityControl } from "@/components/crm/LeadQualityControl";
 import { qualityMeta } from "@/lib/erp/businessReport";
@@ -62,7 +62,7 @@ export default function QuotationPage() {
   const router = useRouter();
   const toast = useToast();
   const { can } = useAuth();
-  const role = useAuthStore((s) => s.user?.role);
+  const role = useActingRole("crm");
   const openLead = useCrmUi((s) => s.openLead);
   const { data, error, reload } = useApi<{ data: Quotation }>(`/quotations/${id}`);
   const lookups = useApi<{ data: QuotationLookups }>("/lookups/quotation-form").data?.data;

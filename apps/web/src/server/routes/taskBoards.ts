@@ -62,7 +62,7 @@ projectBoardRouter.patch('/deliverables/:id/stage', async (req: AuthRequest, res
   }
 });
 
-/** Moves a manual task card (its status stays as it is) */
+/** Moves a manual task card, which sets its status */
 projectBoardRouter.patch('/tasks/:id/stage', async (req: AuthRequest, res) => {
   try {
     res.json(await board.moveTask(actor(req), req.params.id as string, req.body ?? {}));
@@ -170,6 +170,23 @@ employeeTasksRouter.get('/board', async (req: AuthRequest, res) => {
     );
   } catch (err) {
     fail(res, err, 'Failed to load the task board');
+  }
+});
+
+/** Your own Task Board in four columns: To-Do, In Progress, Review and Completed */
+employeeTasksRouter.get('/status-board', async (req: AuthRequest, res) => {
+  try {
+    res.json(await employeeTasks.getStatusBoard(actor(req)));
+  } catch (err) {
+    fail(res, err, 'Failed to load the task board');
+  }
+});
+
+employeeTasksRouter.patch('/:id/status', async (req: AuthRequest, res) => {
+  try {
+    res.json(await employeeTasks.setStatus(actor(req), req.params.id as string, req.body?.status));
+  } catch (err) {
+    fail(res, err, 'Failed to move the task');
   }
 });
 

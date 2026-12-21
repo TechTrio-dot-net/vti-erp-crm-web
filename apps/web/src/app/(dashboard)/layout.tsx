@@ -8,10 +8,11 @@ import { useAuthStore } from "@/store/auth";
 import { BrandMark } from "@/components/BrandLogo";
 import { CRM_ROLES } from "@/lib/crm";
 import { homePath } from "@/lib/permissions";
-import { hasMenuSettings, visibleGroups, type Permission } from "@/lib/nav";
+import { visibleGroupsForRoles } from "@/lib/nav";
 import { api } from "@/lib/api";
 import { useRealtime, type LiveNotification } from "@/lib/realtime";
 import { useNotificationsKey } from "@/lib/notifications";
+import { useRoles } from "@/lib/useRoles";
 import { useMe } from "@/lib/erp/me";
 import { CrmTopBar } from "@/components/crm/CrmTopBar";
 import { LeadDrawer } from "@/components/crm/LeadDrawer";
@@ -54,16 +55,14 @@ const isActive = (pathname: string, href: string) =>
   pathname === href || (href !== "/crm" && href !== "/production" && href !== "/leave" && pathname.startsWith(href + "/")) ||
   (href === "/production" && pathname.startsWith("/production/tasks/"));
 
-function Sidebar({ role, can, menuSettings, pathname, unreadCount, onSignOut, onClose }: {
-  role: string;
-  can: (permission: Permission) => boolean;
-  menuSettings: boolean;
+function Sidebar({ held, pathname, unreadCount, onSignOut, onClose }: {
+  held: { slug: string; permissions: string[] }[];
   pathname: string;
   unreadCount: number;
   onSignOut: () => void;
   onClose?: () => void;
 }) {
-  const groups = visibleGroups(role, can, menuSettings);
+  const groups = visibleGroupsForRoles(held);
   const [openGroups, setOpenGroups] = useState<Set<string>>(() => {
     const active = groups.find((g) => g.items.some((i) => isActive(pathname, i.href)));
     return new Set(["Overview", active?.section].filter(Boolean) as string[]);
@@ -151,6 +150,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
   const origTitleRef = useRef("Voice Tunes India");
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const me = useMe();
+  const roles = useRoles();
 
   const notificationsKey = useNotificationsKey();
   const { data: notifData } = useQuery({
@@ -199,9 +199,9 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
   const roleBadge = ROLE_BADGE[user.role] || "bg-slate-400/20 text-slate-300";
   const roleLabel = user.role === "SALES" ? "BDM" : (me.user?.role?.name ?? user.role.replace(/_/g, " "));
   const signOut = () => { logout(); queryClient.clear(); router.push("/login"); };
-  const isCrm = CRM_ROLES.includes(user.role);
-  // Menu ticked in Roles & Permissions, once it has been saved for this role
-  const menuSettings = hasMenuSettings(user.role, me.user?.permissions);
+  const isCrm = roles.some((r) => CRM_ROLES.includes(r));
+  // The menu adds up over every role held; until permissions load it follows the built-in role rules
+  const held = me.user?.roles ?? roles.map((slug) => ({ slug, permissions: [] }));
   // Everywhere except the form itself
   const showCreateQuotation = me.can("quotations.create") && !pathname.startsWith("/quotations/new");
   // A page whose module is switched off in lib/modules.ts shows a notice instead, even when its URL is typed in
@@ -235,6 +235,9 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
           <span className={`inline-flex text-[10px] font-bold px-1.5 py-0.5 rounded-full mt-0.5 capitalize ${roleBadge}`}>
             {roleLabel}
           </span>
+          {held.length > 1 && (
+            <span className="ml-1 text-[10px] text-slate-400" title={held.slice(1).map((r) => ("name" in r ? String(r.name) : r.slug)).join(", ")}>+{held.length - 1} more</span>
+          )}
         </div>
       </div>
     </div>
@@ -248,7 +251,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
         style={{ background: "var(--sb-bg)", borderRight: "1px solid var(--sb-border)" }}
       >
         {brand}
-        <Sidebar key={user.role} role={user.role} can={me.can} menuSettings={menuSettings} pathname={pathname} unreadCount={unreadCount} onSignOut={signOut} />
+        <Sidebar key={user.role} held={held} pathname={pathname} unreadCount={unreadCount} onSignOut={signOut} />
       </aside>
 
       {/* Mobile sidebar */}
@@ -260,7 +263,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
             style={{ background: "var(--sb-bg)", borderRight: "1px solid var(--sb-border)" }}
           >
             {brand}
-            <Sidebar role={user.role} can={me.can} menuSettings={menuSettings} pathname={pathname} unreadCount={unreadCount} onSignOut={signOut} onClose={() => setSidebarOpen(false)} />
+            <Sidebar held={held} pathname={pathname} unreadCount={unreadCount} onSignOut={signOut} onClose={() => setSidebarOpen(false)} />
           </aside>
         </div>
       )}

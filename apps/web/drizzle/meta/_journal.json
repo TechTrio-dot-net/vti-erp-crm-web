@@ -232,6 +232,27 @@
       "when": 1797413276027,
       "tag": "0032_sales_targets_closings",
       "breakpoints": true
+    },
+    {
+      "idx": 33,
+      "version": "7",
+      "when": 1797573582405,
+      "tag": "0033_user_extra_roles",
+      "breakpoints": true
+    },
+    {
+      "idx": 34,
+      "version": "7",
+      "when": 1797574330844,
+      "tag": "0034_task_status_follows_column",
+      "breakpoints": true
+    },
+    {
+      "idx": 35,
+      "version": "7",
+      "when": 1797830129611,
+      "tag": "0035_manual_closings",
+      "breakpoints": true
     }
   ]
 }

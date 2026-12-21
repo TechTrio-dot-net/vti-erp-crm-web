@@ -1,5 +1,6 @@
 "use client";
 
+import { useActingRole } from "@/lib/useRoles";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "@/lib/api";
 import { useMe } from "@/lib/erp/me";
@@ -122,7 +123,7 @@ export function useCanApproveLeave() {
  * no use for it and is not allowed to see it.
  */
 export function useStaffLeave(range?: { from?: string; to?: string }) {
-  const role = useAuthStore((s) => s.user?.role ?? "");
+  const role = useActingRole("work");
   const canApprove = useCanApproveLeave();
   const enabled = !!role && (canManageTaskBoards(role) || canApprove);
   const params = new URLSearchParams(Object.entries(range ?? {}).filter(([, v]) => v) as [string, string][]).toString();

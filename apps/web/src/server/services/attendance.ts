@@ -16,7 +16,7 @@ import {
 import { HttpError, isUuid } from '../lib/http';
 import { APP_TIMEZONE, addDays, isDateString, todayLocal } from '../lib/crm';
 import { getSetting, updateSettings } from '../erp/settings';
-import { permissionsForRole } from '../erp/context';
+import { permissionsForRole, permissionsForRoles } from '../erp/context';
 import { SUPER_ROLES, canPunch, isSuperRole } from '../lib/erpPermissions';
 import { bumpSignal } from '../lib/realtime';
 import { notifyUsers } from './activityService';
@@ -55,22 +55,23 @@ export interface AttendanceAccess {
   viewTeam: boolean;
 }
 
-export async function attendanceAccess(user: { id: string; role: string }): Promise<AttendanceAccess> {
-  const { role, permissions, isSuperAdmin } = await permissionsForRole(user.role);
+export async function attendanceAccess(user: { id: string; mainRole: string; roles: string[] }): Promise<AttendanceAccess> {
+  const { role } = await permissionsForRole(user.mainRole);
+  const { permissions, isSuperAdmin } = await permissionsForRoles(user.roles);
   const held = (slug: string) => isSuperAdmin || permissions.includes(slug);
   const manage = held('attendance.manage');
   const viewAll = manage || held('attendance.view_all');
   // A built-in employee role with no row in Roles & Permissions yet punches like every other employee
-  const punch = role ? canPunch(user.role, permissions) : !isSuperRole(user.role) && user.role !== 'CLIENT';
-  return { userId: user.id, role: user.role, punch, manage, viewAll, viewTeam: viewAll || held('leave.approve_team') };
+  const punch = canPunch(user.mainRole, permissions) || (!role && !isSuperRole(user.mainRole) && user.mainRole !== 'CLIENT');
+  return { userId: user.id, role: user.mainRole, punch, manage, viewAll, viewTeam: viewAll || held('leave.approve_team') };
 }
 
 /** Holders of attendance.manage who get HR's attendance alerts (Super Admin and Management see the screens instead) */
 async function attendanceManagers(): Promise<string[]> {
   const rows = await db
-    .select({ id: users.id })
+    .selectDistinct({ id: users.id })
     .from(users)
-    .innerJoin(roles, eq(roles.slug, users.role))
+    .innerJoin(roles, sql`${roles.slug} = ANY(${users.role} || ${users.extraRoles})`)
     .where(and(eq(users.isActive, true), sql`'attendance.manage' = ANY(${roles.permissions})`));
   return rows.map((r) => r.id).filter(Boolean);
 }
@@ -899,7 +900,8 @@ export async function runAttendanceChecks(now = new Date()) {
  * a role with no Roles & Permissions row punches): the only people the attendance sheets list
  */
 export const keepsAttendance = sql`(u.role NOT IN (${sql.join([...SUPER_ROLES, 'CLIENT'].map((r) => sql`${r}`), sql`, `)})
-  AND COALESCE((SELECT 'attendance.punch' = ANY(r.permissions) FROM roles r WHERE r.slug = u.role), true))`;
+  AND (COALESCE((SELECT 'attendance.punch' = ANY(r.permissions) FROM roles r WHERE r.slug = u.role), true)
+    OR EXISTS (SELECT 1 FROM roles r WHERE r.slug = ANY(u.extra_roles) AND 'attendance.punch' = ANY(r.permissions))))`;
 
 export function visibleEmployees(access: AttendanceAccess, productionOnly: boolean, productionRoles: string[]) {
   if (access.viewAll) {

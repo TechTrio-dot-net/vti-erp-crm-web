@@ -28,7 +28,7 @@ function query(type: TargetPeriod, start: string): Record<string, string> {
 /** Management recipients of the daily summary */
 async function managers(): Promise<string[]> {
   const { rows } = await db.execute<{ id: string }>(sql`
-    SELECT u.id FROM users u LEFT JOIN roles r ON r.slug = u.role
+    SELECT DISTINCT u.id FROM users u LEFT JOIN roles r ON r.slug = ANY(u.role || u.extra_roles)
     WHERE u.is_active AND (u.role IN ('SUPER_ADMIN', 'MANAGEMENT') OR 'business_report.manage_targets' = ANY(coalesce(r.permissions, '{}')))`);
   return rows.map((r) => r.id);
 }

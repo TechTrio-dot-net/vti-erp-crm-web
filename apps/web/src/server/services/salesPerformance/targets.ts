@@ -7,10 +7,10 @@
  */
 import { sql } from 'drizzle-orm';
 import { db } from '../../db/index';
-import { TARGET_PERIODS, type TargetPeriod } from '../../db/schema';
+import { MANUAL_CLOSING_CHANNELS, TARGET_PERIODS, type ManualClosingChannel, type TargetPeriod } from '../../db/schema';
 import { HttpError, isUuid } from '../../lib/http';
 import { ValidationError } from '../../erp/errors';
-import { addDays, dayIn } from '../../erp/time';
+import { addDays, dayIn, startOfDay } from '../../erp/time';
 import { notifyUsers } from '../activityService';
 import { dayLabel, isDay, monthLabel, periodBounds } from './periods';
 import { REASON_CODES, REASON_LABELS, type ReasonCode } from './report';
@@ -339,4 +339,129 @@ export async function correctClosing(id: string, body: Record<string, unknown>, 
     after: next, reason, changedBy: actor.id,
   });
   return next;
+}
+
+// ─── Manual closings (WhatsApp chats, offline meetings) ────────────────────────────────────────────────────────
+
+interface ManualClosingValues {
+  owner_id: string;
+  amount: number;
+  closed_on: string;
+  channel: ManualClosingChannel;
+  client_name: string;
+  company_name: string | null;
+  contact_number: string | null;
+  service_id: string | null;
+  payment_status: string | null;
+  remarks: string | null;
+}
+
+/** Checks a manual closing; `prev` fills in what an edit leaves out */
+export function parseManualClosing(body: Record<string, unknown>, prev?: ManualClosingValues): ManualClosingValues {
+  const errors: Record<string, string> = {};
+  const has = (k: string) => body[k] !== undefined || !prev;
+  const out = { ...(prev ?? {}) } as ManualClosingValues;
+  if (has('owner_id')) {
+    if (!isUuid(body.owner_id)) errors.owner_id = 'Choose the BDM.';
+    else out.owner_id = body.owner_id;
+  }
+  if (has('amount')) {
+    const amount = Number(body.amount);
+    if (!Number.isFinite(amount) || amount <= 0 || amount > MAX_AMOUNT) errors.amount = 'Enter the closing amount in ₹.';
+    else out.amount = Math.round(amount * 100) / 100;
+  }
+  if (has('closed_on')) {
+    const d = typeof body.closed_on === 'string' ? body.closed_on : '';
+    if (!isDay(d)) errors.closed_on = 'Choose the closing date.';
+    else if (d > dayIn(new Date())) errors.closed_on = 'The closing date cannot be in the future.';
+    else out.closed_on = d;
+  }
+  if (has('channel')) {
+    const c = String(body.channel ?? 'other') as ManualClosingChannel;
+    if (!MANUAL_CLOSING_CHANNELS.includes(c)) errors.channel = 'Choose WhatsApp, offline meeting or other.';
+    else out.channel = c;
+  }
+  if (has('client_name')) {
+    const name = text(body.client_name, 200);
+    if (!name) errors.client_name = 'Enter the client name.';
+    else out.client_name = name;
+  }
+  if (has('company_name')) out.company_name = text(body.company_name, 200);
+  if (has('contact_number')) out.contact_number = text(body.contact_number, 40);
+  if (has('service_id')) {
+    if (body.service_id === null || body.service_id === '' || body.service_id === undefined) out.service_id = null;
+    else if (!isUuid(body.service_id)) errors.service_id = 'Choose a service.';
+    else out.service_id = body.service_id;
+  }
+  if (has('payment_status')) {
+    const p = body.payment_status === '' || body.payment_status == null ? null : String(body.payment_status);
+    if (p !== null && !['paid', 'partial', 'unpaid'].includes(p)) errors.payment_status = 'Choose paid, partial or unpaid.';
+    else out.payment_status = p;
+  }
+  if (has('remarks')) out.remarks = text(body.remarks, 2000);
+  if (Object.keys(errors).length) throw ValidationError.of(errors);
+  return out;
+}
+
+/** Midday of the day in India, so the closing falls inside that day's report whatever the time zone */
+const closedAtOf = (day: string) => new Date(startOfDay(day).getTime() + 12 * 3600_000).toISOString();
+
+async function assertOwner(ownerId: string) {
+  const { rows } = await db.execute(sql`SELECT 1 FROM users WHERE id = ${ownerId}::uuid`);
+  if (!rows.length) throw ValidationError.of({ owner_id: 'Choose the BDM.' });
+}
+
+async function assertService(serviceId: string | null) {
+  if (!serviceId) return;
+  const { rows } = await db.execute(sql`SELECT 1 FROM services WHERE id = ${serviceId}::uuid`);
+  if (!rows.length) throw ValidationError.of({ service_id: 'Choose a service.' });
+}
+
+export async function addManualClosing(body: Record<string, unknown>, actor: { id: string }) {
+  const v = parseManualClosing(body);
+  await assertOwner(v.owner_id);
+  await assertService(v.service_id);
+  const { rows } = await db.execute<{ id: string }>(sql`
+    INSERT INTO manual_closings (owner_id, amount, closed_at, channel, client_name, company_name, contact_number, service_id, payment_status, remarks, created_by, updated_by)
+    VALUES (${v.owner_id}, ${v.amount}, ${closedAtOf(v.closed_on)}::timestamptz, ${v.channel}, ${v.client_name}, ${v.company_name}, ${v.contact_number}, ${v.service_id}, ${v.payment_status}, ${v.remarks}, ${actor.id}, ${actor.id})
+    RETURNING id`);
+  const id = rows[0]!.id;
+  await audit({ entity: 'closing', entityId: id, action: 'added', subjectUserId: v.owner_id, newAmount: v.amount, after: { ...v }, reason: text(body.reason, 1000), changedBy: actor.id });
+  return { id, ...v };
+}
+
+async function loadManual(id: string): Promise<ManualClosingValues & { status: string }> {
+  if (!isUuid(id)) throw new HttpError(404, 'Closing not found');
+  const { rows } = await db.execute<Record<string, unknown>>(sql`
+    SELECT owner_id, amount, (closed_at AT TIME ZONE 'Asia/Kolkata')::date::text AS closed_on, channel, client_name, company_name, contact_number,
+      service_id, payment_status, remarks, status
+    FROM manual_closings WHERE id = ${id}`);
+  const r = rows[0];
+  if (!r || r.status !== 'active') throw new HttpError(404, 'Closing not found');
+  return { ...(r as unknown as ManualClosingValues & { status: string }), amount: num(r.amount) };
+}
+
+export async function editManualClosing(id: string, body: Record<string, unknown>, actor: { id: string }) {
+  const reason = text(body.reason, 1000);
+  if (!reason) throw ValidationError.of({ reason: 'Give a reason for the change.' });
+  const { status: _status, ...prev } = await loadManual(id);
+  const next = parseManualClosing(body, prev);
+  if (next.owner_id !== prev.owner_id) await assertOwner(next.owner_id);
+  if (next.service_id !== prev.service_id) await assertService(next.service_id);
+  await db.execute(sql`
+    UPDATE manual_closings SET owner_id = ${next.owner_id}, amount = ${next.amount}, closed_at = ${closedAtOf(next.closed_on)}::timestamptz, channel = ${next.channel},
+      client_name = ${next.client_name}, company_name = ${next.company_name}, contact_number = ${next.contact_number}, service_id = ${next.service_id},
+      payment_status = ${next.payment_status}, remarks = ${next.remarks}, updated_by = ${actor.id}, updated_at = now()
+    WHERE id = ${id}`);
+  await audit({ entity: 'closing', entityId: id, action: 'edited', subjectUserId: next.owner_id, previousAmount: prev.amount, newAmount: next.amount, before: { ...prev }, after: { ...next }, reason, changedBy: actor.id });
+  return { id, ...next };
+}
+
+/** Removing a manual closing cancels it: it leaves every report, and the audit trail keeps it */
+export async function removeManualClosing(id: string, reasonValue: unknown, actor: { id: string }) {
+  const reason = text(reasonValue, 1000);
+  if (!reason) throw ValidationError.of({ reason: 'Give a reason for removing it.' });
+  const { status: _status, ...prev } = await loadManual(id);
+  await db.execute(sql`UPDATE manual_closings SET status = 'cancelled', cancelled_at = now(), updated_by = ${actor.id}, updated_at = now() WHERE id = ${id}`);
+  await audit({ entity: 'closing', entityId: id, action: 'removed', subjectUserId: prev.owner_id, previousAmount: prev.amount, newAmount: 0, before: { ...prev }, reason, changedBy: actor.id });
 }

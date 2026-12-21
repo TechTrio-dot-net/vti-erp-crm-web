@@ -1,5 +1,6 @@
 "use client";
 
+import { useActingRole } from "@/lib/useRoles";
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -33,7 +34,7 @@ const RANK_BADGE = ["badge-amber", "badge-gray", "badge-sky"];
 
 export default function CallLogPage() {
   const me = useAuthStore((s) => s.user);
-  const role = me?.role;
+  const role = useActingRole("crm");
   const queryClient = useQueryClient();
   const openLead = useCrmUi((s) => s.openLead);
   const [range, setRange] = useState(lastDays(1));

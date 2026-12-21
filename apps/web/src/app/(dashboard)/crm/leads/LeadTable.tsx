@@ -1,9 +1,9 @@
 "use client";
 
+import { useActingRole } from "@/lib/useRoles";
 import { useMemo, useState } from "react";
 import { QUALITY_META, qualityMeta } from "@/lib/erp/businessReport";
 import { fmtDateTime, inr, isBdm, stageBadgeWonLost, stageMeta, stageRowWonLost, timeAgo, type CrmLead } from "@/lib/crm";
-import { useAuthStore } from "@/store/auth";
 import { useCrmUi } from "@/store/crm";
 import { DataTable, type Column } from "@/components/crm/ui";
 import { CallLink } from "@/components/crm/ClickToCall";
@@ -16,7 +16,7 @@ export function LeadTable({ rows, title, csvName, footer, extraColumns }: {
   footer?: React.ReactNode;
   extraColumns?: Column<CrmLead & Record<string, unknown>>[];
 }) {
-  const role = useAuthStore((s) => s.user?.role);
+  const role = useActingRole("crm");
   const openLead = useCrmUi((s) => s.openLead);
   // Hot/Medium/Cold narrowing and ordering of the rows already loaded (the Daily Business Report filters all leads)
   const [quality, setQuality] = useState("");

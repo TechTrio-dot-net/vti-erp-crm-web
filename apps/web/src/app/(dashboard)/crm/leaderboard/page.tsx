@@ -1,5 +1,6 @@
 "use client";
 
+import { useActingRole } from "@/lib/useRoles";
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Trophy } from "lucide-react";
@@ -30,7 +31,8 @@ export default function LeaderDashboardPage() {
   const podium = data?.rows.slice(0, 3) ?? [];
   const medals = ["🥇", "🥈", "🥉"];
   /** A BDM is only ever answered with their own closed clients, so only their own name opens the list */
-  const canOpen = (r: Row) => me?.role !== "SALES" || r.userId === me.id;
+  const role = useActingRole("crm");
+  const canOpen = (r: Row) => role !== "SALES" || r.userId === me?.id;
   const open = (r: Row) => canOpen(r) && setPick({ userId: r.userId, name: r.name });
 
   return (

@@ -1,5 +1,6 @@
 "use client";
 
+import { useActingRole } from "@/lib/useRoles";
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import Link from "next/link";
@@ -25,6 +26,7 @@ type Dashboard = {
 
 export default function CrmDashboardPage() {
   const user = useAuthStore((s) => s.user);
+  const role = useActingRole("crm");
   const { openLead, openInquiry } = useCrmUi();
   const [range, setRange] = useState(lastDays(30));
   const [bdm, setBdm] = useState("");
@@ -40,8 +42,8 @@ export default function CrmDashboardPage() {
   return (
     <div className="page space-y-5">
       <PageHeader
-        title={isBdm(user?.role) ? `Good ${hour < 12 ? "morning" : hour < 17 ? "afternoon" : "evening"}, ${user?.name?.split(" ")[0]}` : "CRM Dashboard"}
-        subtitle={isBdm(user?.role) ? (me?.inRotation ? "You're online — new leads come to you automatically" : "You're offline — press Start in the top bar to receive leads") : "Live view of leads, follow-ups and conversions"}
+        title={isBdm(role) ? `Good ${hour < 12 ? "morning" : hour < 17 ? "afternoon" : "evening"}, ${user?.name?.split(" ")[0]}` : "CRM Dashboard"}
+        subtitle={isBdm(role) ? (me?.inRotation ? "You're online — new leads come to you automatically" : "You're offline — press Start in the top bar to receive leads") : "Live view of leads, follow-ups and conversions"}
       >
         <BdmSelect value={bdm} onChange={setBdm} />
         <Button onClick={openInquiry}><UserPlus className="size-4" />Add Inquiry</Button>
@@ -77,14 +79,14 @@ export default function CrmDashboardPage() {
             <LeadList
               title="Call these first — follow-ups due"
               empty="No follow-ups due. 🎉"
-              rows={data.due.map((l) => ({ id: l.id, primary: l.name, secondary: `${l.phone ?? ""}${!isBdm(user?.role) && l.assignedName ? ` · ${l.assignedName}` : ""}`, right: fmtDateTime(l.nextFollowupAt), badge: stageMeta(l.stage), late: new Date(l.nextFollowupAt) < new Date() }))}
+              rows={data.due.map((l) => ({ id: l.id, primary: l.name, secondary: `${l.phone ?? ""}${!isBdm(role) && l.assignedName ? ` · ${l.assignedName}` : ""}`, right: fmtDateTime(l.nextFollowupAt), badge: stageMeta(l.stage), late: new Date(l.nextFollowupAt) < new Date() }))}
               onOpen={openLead}
               href="/crm/leads?status=due"
             />
             <LeadList
               title="New leads — not contacted"
               empty="Every lead has been contacted."
-              rows={data.fresh.map((l) => ({ id: l.id, primary: l.name, secondary: [l.phone, l.campaign ?? l.source, !isBdm(user?.role) ? l.assignedName : null].filter(Boolean).join(" · "), right: timeAgo(l.assignedAt), badge: { label: "New", badge: "badge-orange" } }))}
+              rows={data.fresh.map((l) => ({ id: l.id, primary: l.name, secondary: [l.phone, l.campaign ?? l.source, !isBdm(role) ? l.assignedName : null].filter(Boolean).join(" · "), right: timeAgo(l.assignedAt), badge: { label: "New", badge: "badge-orange" } }))}
               onOpen={openLead}
               href="/crm/leads?status=pending"
             />

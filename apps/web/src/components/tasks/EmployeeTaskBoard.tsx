@@ -10,9 +10,10 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { toast } from "sonner";
 import { AlertTriangle, Archive, Briefcase, CalendarDays, Check, ClipboardList, Clock, FolderOpen, MessageSquareText, Pencil, Plus, RotateCcw, X } from "lucide-react";
-import { EMPLOYEE_TASK_FILTERS, TASK_PRIORITIES, type EmployeeTaskFilter } from "@/lib/projectBoard";
+import { EMPLOYEE_TASK_FILTERS, STATUS_COLUMNS, TASK_PRIORITIES, showsStageTimes, type EmployeeTaskFilter } from "@/lib/projectBoard";
 import { useStaffLeave } from "@/lib/leave";
 import { LeaveClashWarning, OnLeaveBadge } from "@/components/leave/StaffLeaveHints";
+import { TaskTimeBreakdown, type StatusPeriod, type TaskTiming } from "./TaskTimeTracking";
 import { deadlineLabel, formatDateTime, formatDay, hmIn, ymdIn } from "./TaskBoardTabs";
 
 // ─── Types (the API in server/services/employeeTasks.ts) ─────────────────────
@@ -68,6 +69,8 @@ type BoardData = {
   permissions: { canAddTask: boolean; isManager: boolean };
 };
 type TaskDetail = EmployeeTask & {
+  timeTracking?: TaskTiming;
+  statusHistory?: StatusPeriod[];
   reasons: Array<{
     id: string; missedDeadline: string | null; reason: string; notes: string | null; proposedDeadline: string | null; status: ReasonStatus;
     createdAt: string; reviewedAt: string | null; reviewNote: string | null; userName: string | null; reviewerName: string | null;
@@ -93,7 +96,10 @@ const STAT_TILES: Array<{ key: keyof Stats; label: string; filter: EmployeeTaskF
 
 function useInvalidate() {
   const qc = useQueryClient();
-  return () => qc.invalidateQueries({ queryKey: ["employee-tasks"] });
+  return () => {
+    qc.invalidateQueries({ queryKey: ["employee-tasks"] });
+    qc.invalidateQueries({ queryKey: ["project-board"] });
+  };
 }
 
 function useProjectOptions(enabled: boolean) {
@@ -184,7 +190,10 @@ function useToggleTask() {
     },
     onSettled: () => {
       // Refetch once the last tick has been answered, so a slower answer never undoes a newer tick
-      if (qc.isMutating({ mutationKey: TOGGLE_KEY }) <= 1) qc.invalidateQueries({ queryKey: ["employee-tasks"] });
+      if (qc.isMutating({ mutationKey: TOGGLE_KEY }) <= 1) {
+        qc.invalidateQueries({ queryKey: ["employee-tasks"] });
+        qc.invalidateQueries({ queryKey: ["project-board"] });
+      }
     },
   });
   const busy = useMutationState({
@@ -216,7 +225,7 @@ function TaskCheckbox({ task, toggle, isBusy }: { task: EmployeeTask } & ReturnT
 
 // ─── Add Task ────────────────────────────────────────────────────────────────
 
-function TaskEditor({ userId, name, onDone }: { userId: string; name?: string; onDone: () => void }) {
+export function TaskEditor({ userId, name, onDone }: { userId: string; name?: string; onDone: () => void }) {
   const invalidate = useInvalidate();
   const { data: staffLeave } = useStaffLeave();
   const [description, setDescription] = useState("");
@@ -520,6 +529,9 @@ function ReasonDialog({ task, onClose }: { task: EmployeeTask | null; onClose: (
 
 // ─── Task details: status, reasons, edit, extension decisions, history ───────
 
+const OTHER_STATUS: Record<string, string> = { BACKLOG: "Waiting", REVISION: "Changes requested" };
+const statusLabel = (status: string) => STATUS_COLUMNS.find((c) => c.key === status)?.label ?? OTHER_STATUS[status] ?? status;
+
 function historyText(h: TaskDetail["history"][number]): string {
   const m = h.metadata ?? {};
   const when = (v: unknown) => (typeof v === "string" ? formatDateTime(v) : "none");
@@ -530,7 +542,9 @@ function historyText(h: TaskDetail["history"][number]): string {
     case "task.updated": return `changed the ${m.field}${m.field === "description" ? ` from "${m.from ?? ""}" to "${m.to ?? ""}"` : ""}`;
     case "task.deadline_changed": return `changed the deadline from ${when(m.from)} to ${when(m.to)}`;
     case "task.completed": return m.late ? "marked it completed (after the deadline)" : "marked it completed";
-    case "task.reopened": return "reopened it (marked pending)";
+    case "task.reopened": return `reopened it${typeof m.to === "string" && m.to !== "TO_DO" ? ` (${statusLabel(m.to)})` : " (marked pending)"}`;
+    case "task.status_changed": return `moved it from ${statusLabel(String(m.from))} to ${statusLabel(String(m.to))}`;
+    case "task.board_stage_moved": return `moved its card from ${m.fromLabel ?? ""} to ${m.toLabel ?? ""}`;
     case "task.reason_submitted":
       return `${m.kind === "blocker" ? "reported a blocker" : "gave a reason for missing the deadline"}: "${m.reason ?? ""}"${typeof m.proposedDeadline === "string" ? ` · expected by ${formatDay(m.proposedDeadline)}` : ""}`;
     case "task.extension_approved": return `approved the new deadline ${when(m.to)}`;
@@ -566,7 +580,7 @@ const REASON_STATUS: Partial<Record<ReasonStatus, string>> = {
 function TaskDialog({ taskId, startEditing, onClose, onReason }: { taskId: string | null; startEditing: boolean; onClose: () => void; onReason: (t: EmployeeTask) => void }) {
   const invalidate = useInvalidate();
   const checkbox = useToggleTask();
-  const { data: task, isLoading, isError } = useQuery({
+  const { data: task, isLoading, isError, dataUpdatedAt } = useQuery({
     queryKey: ["employee-tasks", "task", taskId],
     queryFn: () => api<TaskDetail>(`/employee-tasks/${taskId}`),
     enabled: !!taskId,
@@ -608,6 +622,11 @@ function TaskDialog({ taskId, startEditing, onClose, onReason }: { taskId: strin
         }),
       }),
     onSuccess: () => { toast.success("Task saved"); setEditing(false); setDraft(null); invalidate(); },
+    onError: (err: Error) => toast.error(err.message),
+  });
+  const changeStatus = useMutation({
+    mutationFn: (status: string) => api(`/employee-tasks/${taskId}/status`, { method: "PATCH", body: JSON.stringify({ status }) }),
+    onSuccess: (_d, status) => { toast.success(`Moved to ${statusLabel(status)}`); invalidate(); },
     onError: (err: Error) => toast.error(err.message),
   });
   const archive = useMutation({
@@ -731,7 +750,14 @@ function TaskDialog({ taskId, startEditing, onClose, onReason }: { taskId: strin
                   </p>
                 )}
                 <dl className="grid grid-cols-2 gap-x-4 gap-y-2 text-sm">
-                  {row("Status", task.completed ? `Completed${task.completedAt ? ` · ${formatDateTime(task.completedAt)}` : ""}` : "Pending")}
+                  {row("Status", p?.canComplete && !task.archivedAt ? (
+                    // Changing it moves the card to that column straight away
+                    <select value={changeStatus.isPending ? changeStatus.variables : task.status} disabled={changeStatus.isPending} onChange={(e) => changeStatus.mutate(e.target.value)} aria-label="Status" className={fieldCls}>
+                      {OTHER_STATUS[task.status] && <option value={task.status} disabled>{OTHER_STATUS[task.status]}</option>}
+                      {STATUS_COLUMNS.map((c) => <option key={c.key} value={c.key}>{c.label}</option>)}
+                    </select>
+                  ) : statusLabel(task.status))}
+                  {task.completed && task.completedAt && row("Completed on", formatDateTime(task.completedAt))}
                   {row("Deadline", <span className={task.overdue ? "font-semibold text-red-600" : ""}>{task.deadline ? `${deadlineLabel(task.deadline, task.deadlineHasTime)}${task.overdue ? " · overdue" : ""}` : "No deadline"}</span>)}
                   {row("Assigned to", task.assignedTo?.name ?? "—")}
                   {row("Assigned by", task.assignedBy?.name ?? "—")}
@@ -743,6 +769,7 @@ function TaskDialog({ taskId, startEditing, onClose, onReason }: { taskId: strin
                   {task.reason?.proposedDeadline && row("Expected completion", `${formatDateTime(task.reason.proposedDeadline)}${REASON_STATUS[task.reason.status] ? ` (${REASON_STATUS[task.reason.status]})` : ""}`)}
                   {task.originalDeadline && task.deadline && task.originalDeadline !== task.deadline && row("Original deadline", formatDateTime(task.originalDeadline), true)}
                 </dl>
+                <TaskTimeBreakdown status={task.status} timing={task.timeTracking} history={task.statusHistory} fetchedAt={dataUpdatedAt} stagesCompleted={showsStageTimes(task.assignedTo?.role)} />
                 <div className="flex flex-wrap gap-2">
                   {p?.canAddReason && (
                     <Button size="sm" variant="outline" className={task.reasonRequired ? "border-red-400 text-red-600" : ""} onClick={() => onReason(task)}>
@@ -819,6 +846,17 @@ function TaskDialog({ taskId, startEditing, onClose, onReason }: { taskId: strin
         )}
       </DialogContent>
     </Dialog>
+  );
+}
+
+/** One personal task's details, with its Add Reason dialog, for the boards that only need to open it */
+export function PersonalTaskDialogs({ taskId, onClose }: { taskId: string | null; onClose: () => void }) {
+  const [reasonFor, setReasonFor] = useState<EmployeeTask | null>(null);
+  return (
+    <>
+      <TaskDialog key={`task:${taskId ?? "none"}`} taskId={taskId} startEditing={false} onClose={onClose} onReason={(t) => { onClose(); setReasonFor(t); }} />
+      <ReasonDialog key={`reason:${reasonFor?.id ?? "none"}`} task={reasonFor} onClose={() => setReasonFor(null)} />
+    </>
   );
 }
 

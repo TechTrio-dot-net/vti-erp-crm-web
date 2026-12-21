@@ -1,12 +1,13 @@
 "use client";
 
+import { useEffect } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import type { DashboardData } from "@/lib/erp/types";
 import { useAuth } from "@/lib/erp/auth-context";
 import { useApi } from "@/lib/erp/use-api";
 import { formatMoney, timeAgo } from "@/lib/erp/format";
 import { DashboardCard } from "@/components/erp/DashboardCard";
-import { RequirePermission } from "@/components/erp/RequirePermission";
 import { EditorAssignments } from "@/components/erp/quotation/EditorAssignments";
 import { StatusBadge } from "@/components/erp/quotation/StatusBadge";
 import { Alert, Card, CardHeader, PageHeader } from "@/components/erp/ui/Card";
@@ -16,11 +17,16 @@ import { LeaveDashboardWidget } from "@/components/leave/LeaveDashboardWidget";
 import { AttendanceCard } from "@/components/attendance/AttendanceCard";
 
 export default function DashboardPage() {
-  return (
-    <RequirePermission permission="dashboard.view">
-      <Dashboard />
-    </RequirePermission>
-  );
+  const { can } = useAuth();
+  const router = useRouter();
+  const allowed = can("dashboard.view");
+
+  // This is the default home page (lib/permissions homePath); roles without access to it open on their task board
+  useEffect(() => {
+    if (!allowed) router.replace("/tasks");
+  }, [allowed, router]);
+
+  return allowed ? <Dashboard /> : null;
 }
 
 function Dashboard() {

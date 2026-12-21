@@ -9,8 +9,13 @@ import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { toast } from "sonner";
-import { AlertTriangle, CalendarDays, FolderKanban, GripVertical, Search } from "lucide-react";
-import { PROJECT_BOARD_STAGES, PROJECT_BOARD_STAGE_LABELS, roleSlugLabel } from "@/lib/projectBoard";
+import { AlertTriangle, CalendarDays, FolderKanban, GripVertical, Plus, Search } from "lucide-react";
+import { PROJECT_BOARD_STAGES, PROJECT_BOARD_STAGE_LABELS, hasOwnTaskBoard, roleSlugLabel } from "@/lib/projectBoard";
+import { showsProjectBoard } from "@/lib/nav";
+import { useMe } from "@/lib/erp/me";
+import { useAuthStore } from "@/store/auth";
+import { PersonalTaskDialogs, TaskEditor } from "@/components/tasks/EmployeeTaskBoard";
+import { StatusTaskBoard } from "@/components/tasks/StatusTaskBoard";
 import { TaskBoardTabs, formatDay } from "@/components/tasks/TaskBoardTabs";
 import { ProjectBoardDialog } from "@/components/tasks/ProjectBoardDialog";
 import { DeliverableDialog } from "@/components/tasks/DeliverableDialog";
@@ -23,15 +28,43 @@ type MoveVars = { card: DeliverableCard | TaskCard; stage: string };
 const PRIORITY: Record<string, string> = { HIGH: "text-red-600", MEDIUM: "text-amber-600", LOW: "text-muted-foreground" };
 const stageBar = (stage: string) => PROJECT_BOARD_STAGES.find((s) => s.key === stage)?.bar ?? "bg-muted";
 
+const TASK_STATUS_LABEL: Record<string, string> = { IN_PROGRESS: "In progress", REVIEW: "In review", REVISION: "Changes requested", COMPLETED: "Done" };
+
+/** The one Task Board: projects and videos for those who run or produce them, your own tasks for everybody else */
+export default function TaskBoardPage() {
+  const me = useMe();
+  const searchParams = useSearchParams()!;
+  if (!me.user) {
+    return (
+      <div className="page space-y-4">
+        <h1 className="page-title">Task Board</h1>
+        {me.isError ? <Button variant="outline" onClick={() => me.refetch()}>Could not load the board. Try again</Button> : <Skeleton className="h-64 w-full rounded-xl" />}
+      </div>
+    );
+  }
+  if (showsProjectBoard(me.user.roles ?? [])) return <ProjectTaskBoard />;
+  return (
+    <div className="page space-y-4">
+      <div>
+        <h1 className="page-title">Task Board</h1>
+        <p className="page-subtitle">Your tasks. Drag a task to another column, or open it and change its status.</p>
+      </div>
+      <StatusTaskBoard initialTaskId={searchParams.get("task")} />
+    </div>
+  );
+}
+
 /**
- * The main Project Task Board. Every item of a project (video 3 of 20) is its own card with a permanent number; the
+ * The production board. Every item of a project (video 3 of 20) is its own card with a permanent number; the
  * items of a bulk order still in To-Do are one project card with the remaining quantity, and manual tasks are cards
  * of their own. Coordination and admins move cards (dragging a project card starts some of its items); finishing
- * work never moves a card. Everybody else sees only the items and tasks assigned to them.
+ * a video's work never moves its card, while a manual task's card follows its status. Everybody else sees only the items and tasks assigned to them.
  */
-export default function ProjectTaskBoardPage() {
+function ProjectTaskBoard() {
   const queryClient = useQueryClient();
   const searchParams = useSearchParams()!;
+  const self = useAuthStore((s) => s.user);
+  const [adding, setAdding] = useState(false);
   const [search, setSearch] = useState("");
   const [openProject, setOpenProject] = useState<string | null>(() => searchParams.get("project"));
   const [openDeliverable, setOpenDeliverable] = useState<string | null>(() => searchParams.get("deliverable"));
@@ -59,18 +92,26 @@ export default function ProjectTaskBoardPage() {
     queryFn: () => api<Board>(`/project-board${query ? `?${query}` : ""}`),
   });
 
+  // Your own tasks open with their reasons and history; other people's with the assignment form
+  const personal = !!taskId && !!data?.cards.some((c) => c.kind === "task" && c.id === taskId && c.assignee?.id === self?.id);
+  const detailId = data && !personal ? taskId : null;
+
   const { data: taskDetail, isLoading: taskLoading, dataUpdatedAt: taskFetchedAt } = useQuery({
-    queryKey: ["task", taskId],
-    queryFn: () => api<TaskDetail>(`/tasks/${taskId}`),
-    enabled: !!taskId,
+    queryKey: ["task", detailId],
+    queryFn: () => api<TaskDetail>(`/tasks/${detailId}`),
+    enabled: !!detailId,
   });
   const { data: users } = useQuery({
     queryKey: ["users", "directory"],
     queryFn: () => api<DirectoryUser[]>("/users/directory"),
-    enabled: !!taskId,
+    enabled: !!detailId,
   });
 
-  const refresh = () => queryClient.invalidateQueries({ queryKey: ["project-board"] });
+  const refresh = () => {
+    queryClient.invalidateQueries({ queryKey: ["project-board"] });
+    queryClient.invalidateQueries({ queryKey: ["employee-tasks"] });
+    queryClient.invalidateQueries({ queryKey: ["task"] });
+  };
 
   /** Moves one deliverable or manual task card; only that card changes */
   const move = useMutation({
@@ -95,7 +136,7 @@ export default function ProjectTaskBoardPage() {
     onSettled: refresh,
   });
 
-  /** Ticking a manual task's checkbox completes or reopens it; its column stays where it is */
+  /** Ticking a manual task's checkbox completes or reopens it, which moves its card */
   const toggle = useMutation({
     mutationFn: ({ card, done }: { card: TaskCard; done: boolean }) => api(`/employee-tasks/${card.id}/${done ? "complete" : "reopen"}`, { method: "POST" }),
     onError: (err: Error) => toast.error(err.message),
@@ -232,8 +273,9 @@ export default function ProjectTaskBoardPage() {
               <CalendarDays className="size-3" />{formatDay(c.deadline)}
             </span>
           )}
-          <span className="text-muted-foreground">{c.completed ? "Done" : c.status === "IN_PROGRESS" ? "In progress" : "Pending"}</span>
+          <span className="text-muted-foreground">{TASK_STATUS_LABEL[c.status] ?? "Pending"}</span>
         </span>
+        {c.reasonRequired && c.assignee?.id === self?.id && <span className="mt-1 block text-[11px] font-medium text-red-600">Reason for missing the deadline required</span>}
         {c.pendingReason && <span className="mt-1 block text-[11px] leading-snug text-amber-700 [overflow-wrap:anywhere] dark:text-amber-400">Reason: {c.pendingReason}</span>}
       </div>
     );
@@ -272,7 +314,7 @@ export default function ProjectTaskBoardPage() {
     <div className="page space-y-4">
       <div className="page-header flex-wrap gap-3">
         <div>
-          <h1 className="page-title">Project Task Board</h1>
+          <h1 className="page-title">Task Board</h1>
           <p className="page-subtitle">
             {data?.scope === "own"
               ? "The deliverables and tasks assigned to you. Drag a card to change its stage."
@@ -287,7 +329,10 @@ export default function ProjectTaskBoardPage() {
           <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
           <Input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search projects or tasks" className="w-64 max-w-full pl-9" aria-label="Search projects or tasks" />
         </div>
+        {/* Tasks added here are your own; tasks for other people are given in Assign Task */}
+        {self && hasOwnTaskBoard(self.role) && !adding && <Button onClick={() => setAdding(true)} className="rounded-full"><Plus className="size-4" />Add Task</Button>}
       </div>
+      {self && adding && <TaskEditor userId={self.id} name={self.name} onDone={() => setAdding(false)} />}
 
       {isError ? (
         <div className="card flex flex-col items-center gap-3 p-10 text-center">
@@ -350,9 +395,10 @@ export default function ProjectTaskBoardPage() {
 
       <StartProductionDialog request={start} onClose={() => setStart(null)} onDone={refresh} />
 
+      <PersonalTaskDialogs taskId={personal ? taskId : null} onClose={() => setTaskId(null)} />
       <TaskDetailDialog
         key={taskDetail?.id ?? "none"}
-        open={!!taskId}
+        open={!!detailId}
         loading={taskLoading}
         task={taskDetail}
         fetchedAt={taskFetchedAt}

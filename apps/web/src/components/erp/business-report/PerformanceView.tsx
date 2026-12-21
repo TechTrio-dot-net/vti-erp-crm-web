@@ -1,7 +1,7 @@
 "use client";
 
 import { Fragment, forwardRef, useState } from "react";
-import { BarChart3, CheckCircle2, ChevronDown, ChevronRight, IndianRupee, Percent, Plane, Target, TrendingDown, Users, Wallet } from "lucide-react";
+import { BarChart3, CheckCircle2, ChevronDown, ChevronRight, IndianRupee, Pencil, Percent, Plane, Target, TrendingDown, Users, Wallet } from "lucide-react";
 import {
   STATUS_TONE,
   percent,
@@ -19,11 +19,13 @@ const TAB_TITLES = { daily: "Today's Report", weekly: "This Week's Report", mont
 /** Summary cards, the BDM table (Name · Closing · Target · Reason), the expanded figures and the charts */
 export function PerformanceView({ report, options, query }: { report: PerformanceReport; options: PerformanceOptions; query: string }) {
   const [expanded, setExpanded] = useState<string | null>(null);
-  const [closingsFor, setClosingsFor] = useState<{ id: string | null; name: string } | null>(null);
+  const [closingsFor, setClosingsFor] = useState<{ id: string | null; name: string; edit?: boolean } | null>(null);
   const [reasonFor, setReasonFor] = useState<PerformanceRow | null>(null);
   const [remarksFor, setRemarksFor] = useState<PerformanceRow | null>(null);
   const { summary: s, period } = report;
   const own = options.scope === "own";
+  // Super Admin, Admin and Coordination: closings won on WhatsApp or in a meeting are added and edited by hand
+  const editClosing = options.can_manage && !own;
   const pct = Math.max(0, Math.min(100, s.achievement_pct ?? 0));
 
   return (
@@ -93,6 +95,17 @@ export function PerformanceView({ report, options, query }: { report: Performanc
                         >
                           {rupees(r.closing)}
                         </button>
+                        {editClosing && (
+                          <button
+                            type="button"
+                            className="ml-1.5 inline-flex p-1 rounded align-middle text-muted-foreground hover:bg-muted hover:text-foreground"
+                            onClick={() => setClosingsFor({ id: r.user_id, name: r.name, edit: true })}
+                            aria-label={`Edit ${r.name}'s closing`}
+                            title="Add or edit closings (WhatsApp, offline meeting)"
+                          >
+                            <Pencil className="size-3.5" />
+                          </button>
+                        )}
                       </td>
                       <td className="px-4 py-3 text-right tabular-nums">
                         {rupees(r.target)}
@@ -166,7 +179,7 @@ export function PerformanceView({ report, options, query }: { report: Performanc
         <ServiceChart services={report.services} />
       </div>
 
-      <ClosingsDialog target={closingsFor} query={query} canManage={options.can_manage && !own} onClose={() => setClosingsFor(null)} />
+      <ClosingsDialog target={closingsFor} query={query} canManage={editClosing} options={options} period={period} onClose={() => setClosingsFor(null)} />
       <ReasonDialog row={reasonFor} period={period} options={options} onClose={() => setReasonFor(null)} />
       <RemarksDialog row={remarksFor} query={query} onClose={() => setRemarksFor(null)} />
     </div>

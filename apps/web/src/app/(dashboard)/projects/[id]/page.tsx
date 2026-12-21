@@ -1,9 +1,9 @@
 "use client";
 
+import { useActingRole } from "@/lib/useRoles";
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { useAuthStore } from "@/store/auth";
 import { useParams, useRouter } from "next/navigation";
 import Link from "next/link";
 import { api } from "@/lib/api";
@@ -54,7 +54,7 @@ export default function ProjectDetailPage() {
   const id = params.id as string;
 
   const queryClient = useQueryClient();
-  const role = useAuthStore((st) => st.user?.role ?? "");
+  const role = useActingRole("work");
 
   const { data: project, isLoading, isError } = useQuery({
     queryKey: ["project", id],

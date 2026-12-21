@@ -46,6 +46,8 @@ type Conn = Tx | typeof db;
 export interface Viewer {
   id: string;
   role: string;
+  /** Every role held, when the viewer has more than one */
+  roles?: string[];
 }
 
 export type ProjectAccess = 'manage' | 'monitor' | 'bdm' | 'employee';
@@ -57,7 +59,7 @@ export type ProjectAccess = 'manage' | 'monitor' | 'bdm' | 'employee';
  * the project pages), admins monitor, a BDM reaches the projects they created or whose client is one of their leads,
  * and a production employee reaches only projects where a task is assigned to them.
  */
-export async function projectAccess(viewer: Viewer, projectId: string): Promise<ProjectAccess | null> {
+async function accessAs(viewer: Viewer, projectId: string): Promise<ProjectAccess | null> {
   if (canManageProduction(viewer.role)) return 'manage';
   if (canMonitorProduction(viewer.role)) return 'monitor';
   if (BDM_ROLES.includes(viewer.role)) {
@@ -84,11 +86,18 @@ export async function projectAccess(viewer: Viewer, projectId: string): Promise<
   return null;
 }
 
+/** The access each held role gives, main access first; someone with several roles may both sell and work on a project */
+export async function projectAccesses(viewer: Viewer, projectId: string): Promise<ProjectAccess[]> {
+  const roles = [...new Set([viewer.role, ...(viewer.roles ?? [])])];
+  const each = await Promise.all(roles.map((role) => accessAs({ id: viewer.id, role }, projectId)));
+  return each.filter((a): a is ProjectAccess => !!a);
+}
+
 export async function requireProjectAccess(viewer: Viewer, projectId: string, allowed?: ProjectAccess[]): Promise<ProjectAccess> {
   const [exists] = await db.select({ id: projects.id }).from(projects).where(eq(projects.id, projectId)).limit(1);
   if (!exists) throw new HttpError(404, 'Project not found');
-  const access = await projectAccess(viewer, projectId);
-  if (!access || (allowed && !allowed.includes(access))) throw new HttpError(403, 'You do not have access to this project');
+  const access = (await projectAccesses(viewer, projectId)).find((a) => !allowed || allowed.includes(a));
+  if (!access) throw new HttpError(403, 'You do not have access to this project');
   return access;
 }
 
@@ -111,8 +120,8 @@ export async function canOpenFile(viewer: Viewer, fileId: string): Promise<{ ok:
   if (!file) return { ok: false };
   if (canMonitorProduction(viewer.role)) return { ok: true, file };
   if (!file.projectId) return { ok: file.uploadedBy === viewer.id, file };
-  const access = await projectAccess(viewer, file.projectId);
-  if (!access) return { ok: false, file };
+  const accesses = await projectAccesses(viewer, file.projectId);
+  if (!accesses.length) return { ok: false, file };
   if (file.uploadedBy === viewer.id) return { ok: true, file };
   const [raw] = await db
     .select({ one: sql`1` })
@@ -120,7 +129,7 @@ export async function canOpenFile(viewer: Viewer, fileId: string): Promise<{ ok:
     .where(and(eq(projectRawData.fileId, file.id), isNull(projectRawData.deletedAt)))
     .limit(1);
   if (raw) return { ok: true, file };
-  if (access === 'bdm') return { ok: false, file };
+  if (accesses.every((a) => a === 'bdm')) return { ok: false, file };
   if (file.taskId) {
     const [own] = await db
       .select({ one: sql`1` })

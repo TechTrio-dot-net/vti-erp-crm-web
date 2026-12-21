@@ -1,5 +1,6 @@
 "use client";
 
+import { useActingRole } from "@/lib/useRoles";
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -12,7 +13,6 @@ import {
   LOST_REASONS, OUTCOMES, STAGES, fmtCallDuration, fmtDateTime, inr, isCoordination, isCrmAdmin, outcomeMeta, stageMeta, statusBadge, timeAgo, toLocalInput,
   type CrmLead,
 } from "@/lib/crm";
-import { useAuthStore } from "@/store/auth";
 import { useClickToCall } from "@/components/crm/ClickToCall";
 import { RecordingButton } from "@/components/crm/CallRecording";
 import { useCrmUi } from "@/store/crm";
@@ -74,7 +74,7 @@ export function LeadDrawer() {
 
 function LeadDrawerBody({ leadId, onClose, backTo }: { leadId: string; onClose: () => void; backTo?: string | null }) {
   const queryClient = useQueryClient();
-  const role = useAuthStore((s) => s.user?.role);
+  const role = useActingRole("crm");
   const admin = isCrmAdmin(role);
   // Coordination opens leads from its reports to read them; calling and editing stay with the CRM roles
   const readOnly = isCoordination(role);

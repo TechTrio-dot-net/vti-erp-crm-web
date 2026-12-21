@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { authMiddleware, type AuthRequest } from '../lib/auth';
+import { actAs, authMiddleware, type AuthRequest } from '../lib/auth';
 import { BDM_ROLE, isCrmAdmin, isDateString, requireCrm, requireSuperAdmin, todayLocal } from '../lib/crm';
 import { HttpError, optionalId, sendError } from '../lib/http';
 import {
@@ -13,6 +13,11 @@ import {
 
 const router = Router();
 router.use(authMiddleware, requireCrm);
+// A BDM who also manages projects still works their own batch here
+router.use((req: AuthRequest, _res, next) => {
+  actAs(req, (role) => role === BDM_ROLE || isCrmAdmin(role), 'calling');
+  next();
+});
 
 /**
  * Whose board the caller may look at and whose button they may press: a BDM only ever their own, an

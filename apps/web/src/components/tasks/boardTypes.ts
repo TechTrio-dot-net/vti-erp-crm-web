@@ -57,6 +57,7 @@ export type TaskCard = {
   projectName: string | null;
   serviceName: string | null;
   pendingReason: string | null;
+  reasonRequired: boolean;
   allowedStages: string[];
 };
 

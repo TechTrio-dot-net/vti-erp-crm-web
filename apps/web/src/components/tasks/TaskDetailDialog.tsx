@@ -1,24 +1,26 @@
 "use client";
 
+import { useActingRole } from "@/lib/useRoles";
 import { useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import Link from "next/link";
 import { api } from "@/lib/api";
-import { useAuthStore } from "@/store/auth";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { toast } from "sonner";
 import { Copy, Trash2, FileText } from "lucide-react";
+import { useAuthStore } from "@/store/auth";
+import { showsStageTimes } from "@/lib/projectBoard";
 import { useStaffLeave } from "@/lib/leave";
 import { LeaveClashWarning } from "@/components/leave/StaffLeaveHints";
 import { TaskTimeBreakdown, type StatusPeriod, type TaskTiming } from "@/components/tasks/TaskTimeTracking";
 
 /**
  * Details of one task (production step or general), opened from deep links such as /tasks?task=<id> on the project,
- * team, search and dashboard pages. The task statuses here are the task's own; the Project Task Board's columns
- * are project stages and are kept apart (lib/projectBoard.ts).
+ * team, search and dashboard pages. A manual task's card follows the status saved here to its column; the cards of
+ * project items don't, their columns are project stages (lib/projectBoard.ts).
  */
 const COLS = [
   { key: "BACKLOG",     label: "Waiting (earlier step not done)" },
@@ -102,7 +104,10 @@ export function TaskDetailDialog({ open, loading, task, fetchedAt, users, onClos
   onClose: () => void;
 }) {
   const queryClient = useQueryClient();
-  const role = useAuthStore((st) => st.user?.role ?? "");
+  const role = useActingRole("work");
+  const myRole = useAuthStore((s) => s.user?.role);
+  // Someone without the people list only ever opens their own task
+  const assigneeRole = users.find((u) => u.id === task?.assignedTo?.id)?.role ?? (task?.canEdit === false ? myRole : undefined);
   const [form, setForm] = useState(() => ({
     title: task?.title ?? "",
     description: task?.description ?? "",
@@ -279,7 +284,7 @@ export function TaskDetailDialog({ open, loading, task, fetchedAt, users, onClos
               </Link>
             )}
             </>)}
-            <TaskTimeBreakdown status={task.status} timing={task.timeTracking} history={task.statusHistory} fetchedAt={fetchedAt} />
+            <TaskTimeBreakdown status={task.status} timing={task.timeTracking} history={task.statusHistory} fetchedAt={fetchedAt} stagesCompleted={showsStageTimes(assigneeRole)} />
             {/* Pinned to the bottom of the scrolling dialog so Save is always in reach */}
             <DialogFooter className="sticky bottom-0 z-10 -mx-6 -mb-6 mt-2 gap-2 border-t bg-background px-6 py-4 sm:justify-between after:absolute after:inset-x-0 after:top-full after:h-6 after:bg-background">
 

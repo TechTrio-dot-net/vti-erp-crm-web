@@ -4,6 +4,7 @@ import { db } from '../db/index';
 import { roles, users } from '../db/schema';
 import { authMiddleware, type AuthRequest } from '../lib/auth';
 import { ALL_PERMISSIONS, isSuperRole } from '../lib/erpPermissions';
+import { rolesOf } from '../../lib/roles';
 import { forbidden } from './errors';
 
 /** The signed-in user as the /api/v1 routes see it: account, role and the permission slugs it grants */
@@ -11,7 +12,11 @@ export interface ErpUser {
   id: string;
   name: string;
   email: string | null;
+  /** The main role */
   role: { id: string | null; name: string; slug: string };
+  /** Every role held, main first, each with its own permissions (the sidebar shows the pages of all of them) */
+  roles: { name: string; slug: string; permissions: string[] }[];
+  /** What all the roles grant together */
   permissions: string[];
   isSuperAdmin: boolean;
   can(slug: string): boolean;
@@ -56,21 +61,31 @@ export async function permissionsForRole(slug: string): Promise<{ role: RoleRow 
   return { role, isSuperAdmin, permissions: isSuperAdmin ? [...ALL_PERMISSIONS] : (role?.permissions ?? []) };
 }
 
+/** What several roles of one person grant together */
+export async function permissionsForRoles(slugs: string[]): Promise<{ permissions: string[]; isSuperAdmin: boolean }> {
+  const each = await Promise.all(slugs.map(permissionsForRole));
+  return { permissions: [...new Set(each.flatMap((r) => r.permissions))], isSuperAdmin: each.some((r) => r.isSuperAdmin) };
+}
+
 export async function loadErpUser(userId: string): Promise<ErpUser | null> {
   const [account] = await db
-    .select({ id: users.id, name: users.name, email: users.email, role: users.role })
+    .select({ id: users.id, name: users.name, email: users.email, role: users.role, extraRoles: users.extraRoles })
     .from(users)
     .where(eq(users.id, userId))
     .limit(1);
   if (!account) return null;
 
-  const { role, permissions, isSuperAdmin } = await permissionsForRole(account.role);
+  const slugs = rolesOf(account.role, account.extraRoles);
+  const each = await Promise.all(slugs.map(permissionsForRole));
+  const { permissions, isSuperAdmin } = await permissionsForRoles(slugs);
+  const { role } = each[0];
   const held = new Set(permissions);
   return {
     id: account.id,
     name: account.name,
     email: account.email,
     role: { id: role?.id ?? null, name: role?.name ?? humanizeRole(account.role), slug: account.role },
+    roles: each.map((r, i) => ({ name: r.role?.name ?? humanizeRole(slugs[i]), slug: slugs[i], permissions: r.permissions })),
     permissions,
     isSuperAdmin,
     can: (slug) => isSuperAdmin || held.has(slug),

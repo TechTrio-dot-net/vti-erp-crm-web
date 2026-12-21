@@ -1,12 +1,12 @@
 "use client";
 
+import { useActingRole } from "@/lib/useRoles";
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { CheckCircle2, History, RefreshCw } from "lucide-react";
 import { api } from "@/lib/api";
 import { fmtDate, isBdm, timeAgo, type CrmLead } from "@/lib/crm";
-import { useAuthStore } from "@/store/auth";
 import { Button } from "@/components/ui/button";
 import { ErrorState, LoadingBlock, PageHeader, selectCls } from "@/components/crm/ui";
 import { LeadTable } from "../leads/LeadTable";
@@ -29,18 +29,18 @@ type RetargetLead = CrmLead & { retargetedAt: string; batchDate: string; done: b
 type Batch = { rows: RetargetLead[]; days: Array<{ date: string; count: number; done: number }>; date: string };
 
 export default function RetargetingPage() {
-  const me = useAuthStore((s) => s.user);
+  const role = useActingRole("calling");
   const queryClient = useQueryClient();
   const [selected, setSelected] = useState("");
   const [date, setDate] = useState("");
   // Allotting a batch is the Super Admin's alone (POST /crm/retargeting/allot refuses anyone else)
-  const canAllot = me?.role === "SUPER_ADMIN";
+  const canAllot = role === "SUPER_ADMIN";
 
   const { data: board, isLoading, isError } = useQuery({ queryKey: ["crm", "retargeting"], queryFn: () => api<Board>("/crm/retargeting") });
   // A BDM only ever gets their own row back, so the board picks itself for them; an admin lands on
   // whoever has a batch today, which is the list they came to look at
   const bdm = board?.rows.find((r) => r.userId === selected)
-    ?? (isBdm(me?.role) ? board?.rows[0] : board?.rows.find((r) => r.allottedToday > 0));
+    ?? (isBdm(role) ? board?.rows[0] : board?.rows.find((r) => r.allottedToday > 0));
   const day = date || board?.today || "";
 
   const { data: batch } = useQuery({

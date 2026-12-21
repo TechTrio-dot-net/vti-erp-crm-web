@@ -19,7 +19,10 @@ export interface User {
   id: string;
   name: string;
   username: string;
+  /** The main role */
   role: Role;
+  /** Further roles that add access (lib/roles.ts); missing in sessions stored before they existed */
+  extraRoles?: string[];
   initials?: string;
   clientId?: string;
   clientProfileId?: string;

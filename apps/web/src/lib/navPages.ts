@@ -52,7 +52,7 @@ export const NAV_PAGES: [string, string, string][] = [
   ["/clients", "Clients", "Sales"],
 
   ["/projects", "Projects", "Product"],
-  ["/tasks", "Project Task Board", "Product"],
+  ["/tasks", "Task Board: projects and videos", "Product"],
   ["/time-tracking", "Time Tracking", "Product"],
 
   ["/content-calendar", "Content Calendar", "Marketing"],

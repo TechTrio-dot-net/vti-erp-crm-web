@@ -1,5 +1,6 @@
 "use client";
 
+import { useActingRole } from "@/lib/useRoles";
 import { useEffect } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
@@ -26,7 +27,7 @@ export default function AssignTaskPage() {
   const router = useRouter();
   const pathname = usePathname() ?? "/tasks/team";
   const searchParams = useSearchParams()!;
-  const role = useAuthStore((s) => s.user?.role ?? "");
+  const role = useActingRole("work");
   const hydrated = useAuthStore((s) => s._hasHydrated);
   const manager = canManageTaskBoards(role);
   const selectedRole = searchParams.get("role") ?? "";
@@ -34,7 +35,7 @@ export default function AssignTaskPage() {
 
   // Everyone else has just their own board
   useEffect(() => {
-    if (hydrated && role && !manager) router.replace("/my-tasks");
+    if (hydrated && role && !manager) router.replace("/tasks");
   }, [hydrated, role, manager, router]);
 
   const go = (params: Record<string, string>) => {

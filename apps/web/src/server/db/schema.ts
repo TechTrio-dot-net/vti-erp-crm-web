@@ -132,6 +132,8 @@ export const users = pgTable(
     name: text().notNull(),
     /** One of the system roles above, or the slug of a custom role in `roles` */
     role: text().$type<Role>().notNull(),
+    /** Further roles whose permissions and menu add to the main role's (lib/roles.ts); slugs, never including `role` */
+    extraRoles: text().array().notNull().default(sql`'{}'::text[]`),
     roleIds: uuid().array().notNull().default(sql`'{}'::uuid[]`),
     initials: text(),
     avatarUrl: text(),
@@ -1698,6 +1700,36 @@ export const crmClosings = pgTable(
     index().on(t.ownerId, t.closedAt),
     index().on(t.quotationId),
   ]
+);
+
+export const MANUAL_CLOSING_CHANNELS = ['whatsapp', 'meeting', 'other'] as const;
+export type ManualClosingChannel = (typeof MANUAL_CLOSING_CHANNELS)[number];
+
+/**
+ * Business closed outside calls and quotations (a WhatsApp chat, an offline meeting), recorded for a BDM by Super
+ * Admin, Admin or Coordination. Counts in the Business Report like any other closing; removing one only cancels it.
+ */
+export const manualClosings = pgTable(
+  'manual_closings',
+  {
+    id: id(),
+    ownerId: uuid().notNull().references(() => users.id, { onDelete: 'cascade' }),
+    amount: numeric({ precision: 14, scale: 2 }).notNull(),
+    closedAt: ts().notNull(),
+    channel: text().$type<ManualClosingChannel>().notNull().default('other'),
+    clientName: text().notNull(),
+    companyName: text(),
+    contactNumber: text(),
+    serviceId: uuid().references(() => services.id, { onDelete: 'set null' }),
+    remarks: text(),
+    paymentStatus: text().$type<ClosingPaymentStatus>(),
+    status: text().$type<'active' | 'cancelled'>().notNull().default('active'),
+    cancelledAt: ts(),
+    createdBy: uuid().references(() => users.id, { onDelete: 'set null' }),
+    updatedBy: uuid().references(() => users.id, { onDelete: 'set null' }),
+    ...timestamps,
+  },
+  (t) => [index().on(t.ownerId, t.closedAt), index().on(t.closedAt)]
 );
 
 /** A BDM's sales target for one day, one Monday–Sunday week or one month (INR, excluding GST) */

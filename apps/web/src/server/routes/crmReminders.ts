@@ -1,13 +1,12 @@
 import { Router, type NextFunction, type Request, type Response } from 'express';
-import { authMiddleware, type AuthRequest } from '../lib/auth';
+import { actAs, authMiddleware, type AuthRequest } from '../lib/auth';
 import { BDM_ROLE, isCrmAdmin, todayLocal } from '../lib/crm';
 import { HttpError, optionalId, sendError } from '../lib/http';
 import { monthOf, recordReminderAction, reminderBoard } from '../services/reorderReminders';
 
 /** The pop-up is for the people who make the calls and the admins who chase them */
 function requireCaller(req: Request, res: Response, next: NextFunction): void {
-  const role = (req as AuthRequest).user?.role;
-  if (role === BDM_ROLE || isCrmAdmin(role)) return next();
+  if (actAs(req as AuthRequest, (role) => role === BDM_ROLE || isCrmAdmin(role), 'calling')) return next();
   res.status(403).json({ message: 'Forbidden' });
 }
 

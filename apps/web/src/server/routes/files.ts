@@ -5,7 +5,7 @@ import { db } from '../db/index';
 import { files } from '../db/schema';
 import { createFile, saveUpload, uploadKey } from '../services/fileService';
 import { MAX_UPLOAD_BYTES, deleteObject, getObject } from '../lib/storage';
-import { authMiddleware, requireRole, AuthRequest } from '../lib/auth';
+import { actAs, authMiddleware, requireRole, AuthRequest } from '../lib/auth';
 import { optionalId, sendError, uuidParam } from '../lib/http';
 import { inClientProjects, pick } from '../lib/scopes';
 import { toApi } from '../lib/serialize';
@@ -17,7 +17,7 @@ router.param('id', uuidParam);
 
 // Production staff open files only through /api/production/files, which checks each file against their tasks
 router.use((req: AuthRequest, res, next) => {
-  if (isProductionRole(req.user?.role)) return res.status(403).json({ message: 'Forbidden' });
+  if (!actAs(req, (role) => !isProductionRole(role))) return res.status(403).json({ message: 'Forbidden' });
   next();
 });
 

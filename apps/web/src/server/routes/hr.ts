@@ -10,6 +10,7 @@ import { HttpError, pickColumns, sendError, uuidParam } from '../lib/http';
 import { hashPassword } from '../utils/password';
 import { roleOrPermission } from '../erp/access';
 import { logActivity } from '../erp/activity';
+import { canHaveExtraRoles } from '../../lib/roles';
 import { loadErpUser, roleBySlug } from '../erp/context';
 
 const router = Router();
@@ -106,7 +107,10 @@ async function syncLogin(employee: EmployeeRow, login: LoginInput, actorId: stri
   if (account) {
     const updates: Partial<typeof users.$inferInsert> = { name: employee.name, isActive, updatedAt: new Date() };
     if (employee.email) updates.email = employee.email;
-    if (login.loginRole) updates.role = login.loginRole as Role;
+    if (login.loginRole) {
+      updates.role = login.loginRole as Role;
+      updates.extraRoles = canHaveExtraRoles(login.loginRole) ? account.extraRoles.filter((slug) => slug !== login.loginRole) : [];
+    }
     if (login.loginUsername) updates.username = login.loginUsername;
     if (login.loginPassword) updates.passwordHash = await hashPassword(login.loginPassword);
     // A new password, a new role or a deactivation ends every session

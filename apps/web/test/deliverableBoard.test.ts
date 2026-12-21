@@ -125,7 +125,7 @@ describe('Project Task Board: deliverables, manual tasks and role visibility', (
     expect((await deliverables(project.id)).filter((d) => d.boardStage === 'TO_DO')).toHaveLength(13);
   });
 
-  it('7: a manual task with no project is on the Project Task Board and My Task Board as the same record', async () => {
+  it('7: a manual task with no project is on the production board and the employee board as the same record', async () => {
     const { body: task } = await as(coordinator).post('/api/employee-tasks').send({ assignedTo: writer.userId, description: 'Submit the monthly report', priority: 'HIGH' }).expect(201);
     const card = (await board(coordinator)).cards.find((c) => c.kind === 'task' && c.id === task.id)!;
     expect(card).toMatchObject({ stage: 'TO_DO', projectId: null, priority: 'HIGH', completed: false, assignee: { id: writer.userId } });
@@ -134,7 +134,7 @@ describe('Project Task Board: deliverables, manual tasks and role visibility', (
     expect(mine.tasks.map((t: { id: string }) => t.id)).toEqual([task.id]);
     expect(await db.select().from(tasks).where(sql`${tasks.workflowStep} IS NULL`)).toHaveLength(1);
 
-    // Any column; the assignee and coordination move it, nobody else; completing it does not move the card
+    // Any column; the assignee and coordination move it, nobody else; completing it moves the card to Completed
     expect(card.allowedStages).toEqual(['TO_DO', 'SCRIPT', 'SHOOT', 'EDIT', 'CLIENT_APPROVAL', 'CHANGES', 'COMPLETED']);
     for (const stage of ['SCRIPT', 'SHOOT', 'EDIT']) await as(coordinator).patch(`/api/project-board/tasks/${task.id}/stage`).send({ stage }).expect(200);
     await as(coordinator).patch(`/api/project-board/tasks/${task.id}/stage`).send({ stage: 'NOWHERE' }).expect(400);
@@ -143,7 +143,7 @@ describe('Project Task Board: deliverables, manual tasks and role visibility', (
     await as(coordinator).patch(`/api/project-board/tasks/${task.id}/stage`).send({ stage: 'CLIENT_APPROVAL' }).expect(200);
     await as(writer).post(`/api/employee-tasks/${task.id}/complete`).expect(200);
     const after = (await board(coordinator)).cards.find((c) => c.id === task.id)!;
-    expect(after).toMatchObject({ stage: 'CLIENT_APPROVAL', completed: true });
+    expect(after).toMatchObject({ stage: 'COMPLETED', completed: true });
   });
 
   it('8: a website project uses To-Do, Client Approval, Changes and Completed, never Script, Shoot or Edit', async () => {

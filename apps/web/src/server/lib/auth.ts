@@ -5,6 +5,7 @@ import { db } from '../db/index';
 import { users } from '../db/schema';
 import { isUuid } from './http';
 import { hasPermission, Resource, Action, ReportPermission } from './permissions';
+import { actingRole, rolesByArea, rolesOf, type RoleArea } from '../../lib/roles';
 
 export type Role =
   | 'SUPER_ADMIN'
@@ -69,13 +70,17 @@ export function isIssuedBeforeCutoff(token: Pick<VerifiedToken, 'iat' | 'iatMs'>
 }
 
 export interface AuthRequest extends Request {
-  user?: { id: string; role: Role; clientId?: string };
+  /**
+   * `role` is the role this request acts as: the widest one held, until a guard below picks the one that lets the
+   * request in. `mainRole` is who the person is (leave, attendance); `roles` is everything they hold.
+   */
+  user?: { id: string; role: Role; mainRole: Role; roles: string[]; clientId?: string };
 }
 
 // Every authenticated request needs the user's current role/active flag. Caching it briefly saves a
 // database round-trip per request; writes to a user call invalidateAuthUser() so changes apply at once
 // on this instance (other instances pick them up within the TTL).
-type AuthUser = NonNullable<AuthRequest['user']> & { isActive: boolean; tokensValidFrom: Date | null };
+type AuthUser = Omit<NonNullable<AuthRequest['user']>, 'role'> & { isActive: boolean; tokensValidFrom: Date | null };
 const AUTH_CACHE_TTL_MS = 30_000;
 const authCache = new Map<string, { user: AuthUser | null; expires: number }>();
 
@@ -89,12 +94,12 @@ async function loadAuthUser(userId: string): Promise<AuthUser | null> {
   if (cached && cached.expires > Date.now()) return cached.user;
 
   const [row] = await db
-    .select({ id: users.id, role: users.role, clientId: users.clientId, isActive: users.isActive, tokensValidFrom: users.tokensValidFrom })
+    .select({ id: users.id, role: users.role, extraRoles: users.extraRoles, clientId: users.clientId, isActive: users.isActive, tokensValidFrom: users.tokensValidFrom })
     .from(users)
     .where(eq(users.id, userId))
     .limit(1);
   const user = row
-    ? { id: row.id, role: row.role, clientId: row.clientId ?? undefined, isActive: row.isActive, tokensValidFrom: row.tokensValidFrom }
+    ? { id: row.id, mainRole: row.role, roles: rolesOf(row.role, row.extraRoles), clientId: row.clientId ?? undefined, isActive: row.isActive, tokensValidFrom: row.tokensValidFrom }
     : null;
 
   if (authCache.size > 5_000) authCache.clear();
@@ -135,9 +140,25 @@ export async function authMiddleware(req: AuthRequest, res: Response, next: Next
     return;
   }
 
-  req.user = { id: user.id, role: user.role, clientId: user.clientId };
+  req.user = { id: user.id, role: actingRole(user.roles, 'work') as Role, mainRole: user.mainRole, roles: user.roles, clientId: user.clientId };
   next();
 }
+
+/**
+ * Finds a held role that passes `test`, widest for the area first, and handles the rest of the request as that
+ * role, so its own limits (a BDM's own leads, say) apply. False, changing nothing, when no held role passes.
+ */
+export function actAs(req: AuthRequest, test: (role: string) => boolean, area: RoleArea = 'work'): boolean {
+  if (!req.user) return false;
+  const role = rolesByArea(req.user.roles, area).find(test);
+  if (!role) return false;
+  req.user.role = role as Role;
+  return true;
+}
+
+/** The area whose role order a permission-matrix resource follows */
+export const areaOf = (resource: Resource): RoleArea =>
+  resource === 'projects' || resource === 'ads' || resource === 'marketing' ? resource : 'work';
 
 export function requireRole(...roles: Role[]) {
   return (req: AuthRequest, res: Response, next: NextFunction): void => {
@@ -145,7 +166,7 @@ export function requireRole(...roles: Role[]) {
       res.status(401).json({ message: 'Not authenticated' });
       return;
     }
-    if (!roles.includes(req.user.role)) {
+    if (!actAs(req, (role) => (roles as string[]).includes(role))) {
       res.status(403).json({ message: 'Forbidden' });
       return;
     }
@@ -171,7 +192,7 @@ export function requirePermission(resource: Resource, action: Action, reportScop
       res.status(401).json({ message: 'Not authenticated' });
       return;
     }
-    if (!hasPermission(req.user.role, resource, action, reportScope)) {
+    if (!actAs(req, (role) => hasPermission(role, resource, action, reportScope), areaOf(resource))) {
       res.status(403).json({ message: 'Forbidden: insufficient permissions' });
       return;
     }

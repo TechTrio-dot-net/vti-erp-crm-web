@@ -1,5 +1,6 @@
 "use client";
 
+import { useRoles } from "@/lib/useRoles";
 import { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -9,7 +10,6 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
-import { useAuthStore } from "@/store/auth";
 import { compactInr, fmtDate, inr, isCoordination, isCrmAdmin } from "@/lib/crm";
 import { useCrmUi } from "@/store/crm";
 import { Button } from "@/components/ui/button";
@@ -51,7 +51,7 @@ const hours = (minutes: number) => `${Math.floor(minutes / 60)}h ${String(minute
 
 export default function CoordinationDashboardPage() {
   const router = useRouter();
-  const role = useAuthStore((s) => s.user?.role);
+  const roles = useRoles();
   const openLead = useCrmUi((s) => s.openLead);
   const [projectFor, setProjectFor] = useState<{ id: string; companyName: string } | null>(null);
   const [awaitingSearch, setAwaitingSearch] = useState("");
@@ -76,7 +76,7 @@ export default function CoordinationDashboardPage() {
     refetchInterval: 60_000,
   });
   // The four CRM reports coordination can open (admins see them too)
-  const showReports = isCoordination(role) || isCrmAdmin(role);
+  const showReports = roles.some((role) => isCoordination(role) || isCrmAdmin(role));
 
   if (isError) return <div className="page"><ErrorState message="Could not load the dashboard" /></div>;
   if (isLoading || !data) return <div className="page space-y-5"><PageHeader title="Dashboard" /><LoadingBlock rows={8} /></div>;

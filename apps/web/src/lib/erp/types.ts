@@ -29,6 +29,8 @@ export interface User {
   // Only on the signed-in user's own profile:
   is_super_admin?: boolean;
   permissions?: string[];
+  /** Every role held, main first, with what each grants */
+  roles?: { name: string; slug: string; permissions: string[] }[];
 }
 
 export interface PaginationMeta {

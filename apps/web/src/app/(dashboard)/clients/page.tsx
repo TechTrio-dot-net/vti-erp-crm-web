@@ -1,10 +1,10 @@
 "use client";
 
+import { useActingRole } from "@/lib/useRoles";
 import { useMemo, useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
-import { useAuthStore } from "@/store/auth";
 import { COORDINATION_ROLES, fmtDate } from "@/lib/crm";
 import { CreateProjectDialog } from "@/components/projects/Workflow";
 import { Button } from "@/components/ui/button";
@@ -65,7 +65,7 @@ export default function ClientsPage() {
   const [deleting, setDeleting] = useState<Client | null>(null);
   const [filter, setFilter] = useState<(typeof FILTERS)[number]["key"]>("all");
   const [projectFor, setProjectFor] = useState<Client | null>(null);
-  const role = useAuthStore((st) => st.user?.role ?? "");
+  const role = useActingRole("work");
   const canCreateProject = PROJECT_CREATORS.includes(role);
 
   const { data, isLoading, isError } = useQuery({

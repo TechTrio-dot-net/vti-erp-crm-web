@@ -1,11 +1,11 @@
 "use client";
 
+import { useActingRole } from "@/lib/useRoles";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { PhoneCall, RefreshCw } from "lucide-react";
 import { api } from "@/lib/api";
 import { isBdm, isCrmAdmin } from "@/lib/crm";
-import { useAuthStore } from "@/store/auth";
 import { Button } from "@/components/ui/button";
 import { CallLink } from "./ClickToCall";
 
@@ -31,7 +31,7 @@ export const shortMonth = (month: string) =>
 
 /** The month's re-order list for whoever is signed in; nobody else may ask for it */
 export function useReorderBoard() {
-  const role = useAuthStore((s) => s.user?.role);
+  const role = useActingRole("calling");
   return useQuery({
     queryKey: ["crm", "reminders"],
     queryFn: () => api<ReorderBoard>("/crm/reminders"),
@@ -64,7 +64,7 @@ export function ReorderGroups({ rows, onOpen, onAnswer, pending }: {
   onAnswer: (row: Reminder, action: Answer) => void;
   pending: boolean;
 }) {
-  const role = useAuthStore((s) => s.user?.role);
+  const role = useActingRole("calling");
   return (
     <>
       <Group

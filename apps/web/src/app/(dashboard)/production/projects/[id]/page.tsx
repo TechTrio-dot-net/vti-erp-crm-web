@@ -1,11 +1,11 @@
 "use client";
 
+import { useActingRole } from "@/lib/useRoles";
 import { useParams, useRouter } from "next/navigation";
 import { useQuery } from "@tanstack/react-query";
 import Link from "next/link";
 import { ArrowLeft, ExternalLink } from "lucide-react";
 import { api } from "@/lib/api";
-import { useAuthStore } from "@/store/auth";
 import { canManageProduction } from "@/lib/production";
 import { PROJECT_TYPES } from "@/lib/projectWorkflow";
 import { Button } from "@/components/ui/button";
@@ -16,7 +16,7 @@ import { ProductionPanel } from "@/components/production/ProductionPanel";
 export default function ProductionProjectPage() {
   const id = useParams()!.id as string;
   const router = useRouter();
-  const role = useAuthStore((s) => s.user?.role ?? "");
+  const role = useActingRole("work");
   const { data, isError, error } = useQuery({
     queryKey: ["production", "pipeline", id],
     queryFn: () => api<{ project: { projectName: string; projectType: string | null; clientName: string } }>(`/production/projects/${id}/pipeline`),

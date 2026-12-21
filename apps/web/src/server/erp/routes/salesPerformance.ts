@@ -8,17 +8,20 @@ import { authorize, forbidden, ValidationError } from '../errors';
 import { dayIn } from '../time';
 import { reportScope } from '../../services/businessReport/filters';
 import { csv, workbook, type Cell } from '../../services/businessReport/xlsx';
-import { CLOSING_SOURCES, listClosings, type ClosingSource, type PerformanceFilters } from '../../services/salesPerformance/closings';
+import { CLOSING_SOURCES, CLOSING_SOURCE_LABELS, listClosings, type ClosingSource, type PerformanceFilters } from '../../services/salesPerformance/closings';
 import { resolvePeriod, type ReportPeriod } from '../../services/salesPerformance/periods';
 import { REASON_CODES, REASON_LABELS, TARGET_STATUSES, TARGET_STATUS_LABELS, buildReport, type TargetStatus } from '../../services/salesPerformance/report';
 import {
+  addManualClosing,
   auditTrail,
   correctClosing,
   deleteTarget,
+  editManualClosing,
   listTargets,
   parseReasonInput,
   parseTargetInput,
   reasonsInPeriod,
+  removeManualClosing,
   reviewReason,
   saveReason,
   saveTargets,
@@ -31,7 +34,8 @@ import {
  *  - business_report.view_all (Super Admin, Admin, Coordination): the whole company.
  *  - business_report.view_own (BDMs): their own row, closings, targets and reasons only — whatever they ask for.
  *  - business_report.manage_targets (Super Admin, Admin, Coordination): assign / change targets, review reasons,
- *    correct closings. Every change is audit-logged.
+ *    correct closings, and add / edit / remove closings won outside calls (WhatsApp, offline meetings). Every change
+ *    is audit-logged.
  */
 const router = Router();
 
@@ -88,7 +92,7 @@ router.get('/options', async (req, res) => {
       departments: departments.rows,
       services: services.rows,
       categories: categories.rows,
-      sources: [{ value: 'quotation', label: 'Quotation' }, { value: 'crm', label: 'CRM Call Log' }],
+      sources: CLOSING_SOURCES.map((value) => ({ value, label: CLOSING_SOURCE_LABELS[value] })),
       statuses: TARGET_STATUSES.map((s) => ({ value: s, label: TARGET_STATUS_LABELS[s] })),
       reasons: REASON_CODES.map((c) => ({ value: c, label: REASON_LABELS[c] })),
     },
@@ -118,6 +122,32 @@ router.patch('/closings/:id', async (req, res) => {
   const result = await correctClosing(req.params.id as string, (req.body ?? {}) as Record<string, unknown>, user);
   await logActivity(req, 'updated', 'CRM closing corrected', { id: req.params.id as string, type: 'CrmClosing' }, { ...result, reason: req.body?.reason });
   res.json({ data: result });
+});
+
+/** A closing won on WhatsApp, in an offline meeting or elsewhere, for any BDM */
+router.post('/manual-closings', async (req, res) => {
+  const { user, manage } = access(req);
+  authorize(manage);
+  const result = await addManualClosing((req.body ?? {}) as Record<string, unknown>, user);
+  await logActivity(req, 'created', 'Closing added manually', { id: result.id, type: 'ManualClosing' }, { owner_id: result.owner_id, amount: result.amount, closed_on: result.closed_on });
+  res.status(201).json({ data: result });
+});
+
+router.patch('/manual-closings/:id', async (req, res) => {
+  const { user, manage } = access(req);
+  authorize(manage);
+  const result = await editManualClosing(req.params.id as string, (req.body ?? {}) as Record<string, unknown>, user);
+  await logActivity(req, 'updated', 'Manual closing changed', { id: result.id, type: 'ManualClosing' }, { amount: result.amount, reason: req.body?.reason });
+  res.json({ data: result });
+});
+
+router.delete('/manual-closings/:id', async (req, res) => {
+  const { user, manage } = access(req);
+  authorize(manage);
+  const reason = req.body?.reason ?? req.query.reason;
+  await removeManualClosing(req.params.id as string, reason, user);
+  await logActivity(req, 'deleted', 'Manual closing removed', { id: req.params.id as string, type: 'ManualClosing' }, { reason });
+  res.status(204).end();
 });
 
 // ─── Targets ─────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -236,7 +266,7 @@ router.get('/export', async (req, res) => {
           r.services,
           r.amount,
           fmtDate(r.closed_at),
-          r.source === 'quotation' ? 'Quotation' : 'CRM Call Log',
+          CLOSING_SOURCE_LABELS[r.source],
           r.quotation_number,
           r.lead_id,
           r.payment_status,

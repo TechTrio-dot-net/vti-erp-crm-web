@@ -1,12 +1,12 @@
 "use client";
 
+import { useRoles } from "@/lib/useRoles";
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { Wand2 } from "lucide-react";
 import { api } from "@/lib/api";
 import { HR_ROLES, inr } from "@/lib/crm";
-import { useAuthStore } from "@/store/auth";
 import { Button } from "@/components/ui/button";
 import { DataTable, ErrorState, LoadingBlock, PageHeader, StatCard } from "@/components/crm/ui";
 
@@ -35,7 +35,7 @@ function NumberCell({ value, onSave, max }: { value: number; onSave: (v: number)
 }
 
 export default function MonthlySalaryPage() {
-  const role = useAuthStore((s) => s.user?.role);
+  const roles = useRoles();
   const queryClient = useQueryClient();
   const [month, setMonth] = useState(new Date().toISOString().slice(0, 7));
   const { data, isLoading, isError } = useQuery({
@@ -58,7 +58,7 @@ export default function MonthlySalaryPage() {
     onSuccess: refresh,
   });
 
-  if (role && !HR_ROLES.includes(role)) return <ErrorState message="HR pages are only available to HR and management" />;
+  if (roles.length && !roles.some((r) => HR_ROLES.includes(r))) return <ErrorState message="HR pages are only available to HR and management" />;
 
   return (
     <div className="page space-y-5">

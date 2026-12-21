@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Eye, Timer } from "lucide-react";
+import { CheckCircle2, Eye, Timer } from "lucide-react";
 
 /** Matches the API's task `timeTracking` (server/lib/taskTiming.ts) */
 export type TaskTiming = {
@@ -82,6 +82,22 @@ export function TaskTimeBadges({ status, timing, fetchedAt }: { status: string; 
   );
 }
 
+/** A finished task's card: In progress and In review are completed too, with the time each took */
+export function CompletedStageTimes({ timing }: { timing?: TaskTiming }) {
+  if (!timing) return null;
+  return (
+    <ul className="space-y-0.5 text-[11px] text-muted-foreground">
+      {([["In progress", timing.inProgressRounds, timing.inProgressMs], ["In review", timing.reviewRounds, timing.reviewMs]] as const).map(([label, rounds, ms]) => (
+        <li key={label} className="flex items-center gap-1">
+          <CheckCircle2 className="size-3 shrink-0 text-emerald-600" />
+          <span>{label}: <span className="font-medium text-emerald-600">Completed</span></span>
+          <span className="ml-auto tabular-nums font-semibold text-foreground">{rounds > 0 ? formatDuration(ms) : "No time"}</span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 /**
  * Rounds behind the totals: Work, Changes 1, 2… for In Progress; Review, Re-review 1, 2… for Review.
  * The running round is the live total minus the finished rounds, so it ticks in step with the total.
@@ -99,8 +115,8 @@ function rounds(history: StatusPeriod[], status: string, first: string, again: s
 
 const fmtDate = (iso: string) => new Date(iso).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
 
-function TimeColumn({ title, total, items, tone, icon }: {
-  title: string; total: number; items: ReturnType<typeof rounds>; tone: string; icon: React.ReactNode;
+function TimeColumn({ title, total, items, tone, icon, completed }: {
+  title: string; total: number; items: ReturnType<typeof rounds>; tone: string; icon: React.ReactNode; completed: boolean;
 }) {
   return (
     <div className="rounded-lg border border-border p-3 space-y-2">
@@ -108,6 +124,7 @@ function TimeColumn({ title, total, items, tone, icon }: {
         <span className={`inline-flex items-center gap-1.5 text-xs font-semibold ${tone}`}>{icon}{title}</span>
         <span className="text-sm font-bold text-foreground">{total > 0 ? formatDuration(total) : "—"}</span>
       </div>
+      {completed && <p className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-600"><CheckCircle2 className="size-3.5" />Completed</p>}
       {items.length > 0 ? (
         <ul className="space-y-1">
           {items.map((r, i) => (
@@ -118,15 +135,15 @@ function TimeColumn({ title, total, items, tone, icon }: {
           ))}
         </ul>
       ) : (
-        <p className="text-xs text-muted-foreground">Not yet</p>
+        <p className="text-xs text-muted-foreground">{completed ? "No time recorded" : "Not yet"}</p>
       )}
     </div>
   );
 }
 
-/** "Time tracking" section of the task dialog */
-export function TaskTimeBreakdown({ status, timing, history, fetchedAt }: {
-  status: string; timing?: TaskTiming; history?: StatusPeriod[]; fetchedAt: number;
+/** "Time tracking" section of the task dialog. `stagesCompleted`: a finished task shows both stages as completed */
+export function TaskTimeBreakdown({ status, timing, history, fetchedAt, stagesCompleted = false }: {
+  status: string; timing?: TaskTiming; history?: StatusPeriod[]; fetchedAt: number; stagesCompleted?: boolean;
 }) {
   const { inProgressMs, reviewMs } = useLiveTotals(status, timing, fetchedAt);
   if (!timing || !history) return null;
@@ -137,8 +154,8 @@ export function TaskTimeBreakdown({ status, timing, history, fetchedAt }: {
     <div className="space-y-1.5">
       <p className="text-sm font-medium">Time tracking</p>
       <div className="grid grid-cols-2 gap-3">
-        <TimeColumn title="In progress" total={inProgressMs} items={work} tone="text-amber-600" icon={<Timer className="size-3.5" />} />
-        <TimeColumn title="In review" total={reviewMs} items={review} tone="text-purple-600" icon={<Eye className="size-3.5" />} />
+        <TimeColumn title="In progress" total={inProgressMs} items={work} completed={stagesCompleted && status === "COMPLETED"} tone="text-amber-600" icon={<Timer className="size-3.5" />} />
+        <TimeColumn title="In review" total={reviewMs} items={review} completed={stagesCompleted && status === "COMPLETED"} tone="text-purple-600" icon={<Eye className="size-3.5" />} />
       </div>
     </div>
   );

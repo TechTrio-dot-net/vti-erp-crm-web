@@ -10,6 +10,9 @@
  * lead whatever number of call logs it has. Amount: the closing amount entered when it was won (or an authorized
  * correction). Credited to the BDM who owned the lead when it was won.
  *
+ * Source C, manual closings (manual_closings): business won on WhatsApp, in an offline meeting or elsewhere, recorded
+ * for a BDM by Super Admin, Admin or Coordination. Counted on the date given; a removed one (cancelled) never counts.
+ *
  * Deduplication: a CRM closing linked to an accepted quotation (crm_closings.quotation_id, set by the database when
  * the same lead's quotation is accepted within 30 days of the win) is the same deal and is left out: the finalized
  * quotation amount counts. If that quotation was later cancelled, the deal was cancelled and neither counts. A
@@ -20,7 +23,8 @@ import { and, sql, type SQL } from 'drizzle-orm';
 import { db } from '../../db/index';
 import { startOfDay, addDays } from '../../erp/time';
 
-export const CLOSING_SOURCES = ['quotation', 'crm'] as const;
+export const CLOSING_SOURCES = ['quotation', 'crm', 'manual'] as const;
+export const CLOSING_SOURCE_LABELS: Record<ClosingSource, string> = { quotation: 'Quotation', crm: 'CRM Call Log', manual: 'Added manually' };
 export type ClosingSource = (typeof CLOSING_SOURCES)[number];
 
 export interface PerformanceFilters {
@@ -55,6 +59,9 @@ export interface ClosingRow {
   payment_status: string;
   closed_at: string;
   remarks: string | null;
+  /** Manual closings: whatsapp, meeting or other */
+  channel: string | null;
+  service_id: string | null;
   /** A key per customer, so "clients closed" counts each customer once */
   client_key: string;
 }
@@ -72,7 +79,7 @@ export function closingsQuery(from: string, to: string): SQL {
       q.subtotal::numeric AS amount, q.grand_total::numeric AS total_incl_gst,
       least(q.amount_paid::numeric, q.grand_total::numeric) AS received,
       (CASE WHEN q.amount_paid::numeric <= 0 THEN 'unpaid' WHEN q.amount_paid::numeric >= q.grand_total::numeric THEN 'paid' ELSE 'partial' END) AS payment_status,
-      q.accepted_at AS closed_at, NULL::text AS remarks,
+      q.accepted_at AS closed_at, NULL::text AS remarks, NULL::text AS channel, NULL::uuid AS service_id,
       coalesce('c:' || l.client_id::text, 'p:' || nullif(right(regexp_replace(coalesce(nullif(q.client_phone, ''), l.phone, ''), '\\D', '', 'g'), 10), ''), 'q:' || q.id::text) AS client_key
     FROM quotations q LEFT JOIN leads l ON l.id = q.lead_id
     WHERE q.status = 'accepted' AND q.deleted_at IS NULL AND q.accepted_at IS NOT NULL AND ${range('q.accepted_at', from, to)}
@@ -84,14 +91,27 @@ export function closingsQuery(from: string, to: string): SQL {
       c.amount::numeric, NULL::numeric,
       (CASE c.payment_status WHEN 'paid' THEN c.amount::numeric WHEN 'unpaid' THEN 0 ELSE NULL END),
       coalesce(c.payment_status, 'not recorded'),
-      c.closed_at, c.remarks,
+      c.closed_at, c.remarks, NULL::text, c.service_id,
       coalesce('c:' || l.client_id::text, 'p:' || nullif(l.phone_normalized, ''), 'l:' || l.id::text)
     FROM crm_closings c
     JOIN leads l ON l.id = c.lead_id
     LEFT JOIN services s ON s.id = c.service_id
     LEFT JOIN quotations lq ON lq.id = c.quotation_id AND lq.deleted_at IS NULL
     WHERE c.status = 'active' AND ${range('c.closed_at', from, to)}
-      AND NOT (lq.id IS NOT NULL AND lq.status IN ('accepted', 'cancelled'))`;
+      AND NOT (lq.id IS NOT NULL AND lq.status IN ('accepted', 'cancelled'))
+    UNION ALL
+    SELECT 'manual'::text, m.id, NULL::uuid, NULL::text, NULL::uuid, NULL::uuid,
+      m.owner_id,
+      m.client_name, nullif(m.company_name, ''), nullif(m.contact_number, ''),
+      s.name,
+      m.amount::numeric, NULL::numeric,
+      (CASE m.payment_status WHEN 'paid' THEN m.amount::numeric WHEN 'unpaid' THEN 0 ELSE NULL END),
+      coalesce(m.payment_status, 'not recorded'),
+      m.closed_at, m.remarks, m.channel, m.service_id,
+      coalesce('p:' || nullif(right(regexp_replace(coalesce(m.contact_number, ''), '\\D', '', 'g'), 10), ''), 'm:' || m.id::text)
+    FROM manual_closings m
+    LEFT JOIN services s ON s.id = m.service_id
+    WHERE m.status = 'active' AND ${range('m.closed_at', from, to)}`;
 }
 
 /** Conditions on `d` (a closingsQuery row) */
@@ -103,12 +123,12 @@ export function closingConditions(f: PerformanceFilters): SQL {
     f.serviceId
       ? sql`(CASE WHEN d.source = 'quotation'
           THEN EXISTS (SELECT 1 FROM quotation_items fi WHERE fi.quotation_id = d.id AND fi.service_id = ${f.serviceId}::uuid)
-          ELSE EXISTS (SELECT 1 FROM crm_closings fc WHERE fc.id = d.id AND fc.service_id = ${f.serviceId}::uuid) END)`
+          ELSE d.service_id = ${f.serviceId}::uuid END)`
       : undefined,
     f.serviceCategoryId
       ? sql`(CASE WHEN d.source = 'quotation'
           THEN EXISTS (SELECT 1 FROM quotation_items fi JOIN services fs ON fs.id = fi.service_id WHERE fi.quotation_id = d.id AND (fs.category_id = ${f.serviceCategoryId}::uuid OR fs.sub_category_id = ${f.serviceCategoryId}::uuid))
-          ELSE EXISTS (SELECT 1 FROM crm_closings fc JOIN services fs ON fs.id = fc.service_id WHERE fc.id = d.id AND (fs.category_id = ${f.serviceCategoryId}::uuid OR fs.sub_category_id = ${f.serviceCategoryId}::uuid)) END)`
+          ELSE EXISTS (SELECT 1 FROM services fs WHERE fs.id = d.service_id AND (fs.category_id = ${f.serviceCategoryId}::uuid OR fs.sub_category_id = ${f.serviceCategoryId}::uuid)) END)`
       : undefined,
   ];
   return and(...parts) ?? sql`TRUE`;
@@ -149,7 +169,7 @@ export async function totalsByOwner(from: string, to: string, f: PerformanceFilt
   const { rows } = await db.execute<Record<string, unknown>>(sql`
     SELECT d.owner_id, sum(d.amount) AS closing, count(*) AS deals,
       count(*) FILTER (WHERE d.source = 'quotation') AS quotation_deals,
-      count(*) FILTER (WHERE d.source = 'crm') AS crm_deals,
+      count(*) FILTER (WHERE d.source <> 'quotation') AS crm_deals,
       count(DISTINCT d.client_key) AS clients,
       coalesce(sum(d.received), 0) AS received
     FROM (${closingsQuery(from, to)}) d
@@ -177,7 +197,7 @@ export async function companyTotals(from: string, to: string, f: PerformanceFilt
     SELECT coalesce(sum(d.amount), 0) AS closing, count(*) AS deals, count(DISTINCT d.client_key) AS clients,
       coalesce(sum(d.received), 0) AS received,
       coalesce(sum(d.total_incl_gst - coalesce(d.received, 0)) FILTER (WHERE d.source = 'quotation'), 0) AS outstanding_quotations,
-      coalesce(sum(d.amount) FILTER (WHERE d.source = 'crm' AND d.payment_status IN ('unpaid', 'partial', 'not recorded')), 0) AS crm_unconfirmed
+      coalesce(sum(d.amount) FILTER (WHERE d.source <> 'quotation' AND d.payment_status IN ('unpaid', 'partial', 'not recorded')), 0) AS crm_unconfirmed
     FROM (${closingsQuery(from, to)}) d
     WHERE ${closingConditions(f)}`);
   const r = rows[0] ?? {};
@@ -203,7 +223,7 @@ export async function serviceBreakdown(from: string, to: string, f: PerformanceF
       FROM d JOIN quotation_items qi ON qi.quotation_id = d.id LEFT JOIN services s ON s.id = qi.service_id
       WHERE d.source = 'quotation'
       UNION ALL
-      SELECT coalesce(d.services, 'Not specified'), d.amount, d.id FROM d WHERE d.source = 'crm'
+      SELECT coalesce(d.services, 'Not specified'), d.amount, d.id FROM d WHERE d.source <> 'quotation'
     ) x
     GROUP BY service ORDER BY amount DESC`);
   return rows.map((r) => ({ service: r.service as string, amount: num(r.amount), deals: num(r.deals) }));

@@ -9,8 +9,8 @@ const hrefs = (groups: ReturnType<typeof visibleGroups>) => groups.flatMap((g) =
 describe('Sidebar menu permissions', () => {
   it('gives every sidebar page a checkbox in Roles & Permissions', () => {
     for (const item of NAV.flatMap((g) => g.items)) {
-      // Shown to every staff member, so it has no checkbox
-      if (item.always) continue;
+      // Shown to every staff member, so it has no checkbox (unless that decides what the page holds)
+      if (item.always && !item.contentGrant) continue;
       if (item.permission) {
         for (const slug of [item.permission].flat()) expect(PERMISSIONS, item.href).toHaveProperty([slug]);
       } else {
@@ -18,7 +18,7 @@ describe('Sidebar menu permissions', () => {
       }
     }
     // …and lists no page the sidebar does not have
-    const unlisted = new Set(NAV.flatMap((g) => g.items.filter((i) => !i.permission && !i.always).map((i) => i.href)));
+    const unlisted = new Set(NAV.flatMap((g) => g.items.filter((i) => !i.permission && (!i.always || i.contentGrant)).map((i) => i.href)));
     for (const [href] of NAV_PAGES) expect(unlisted.has(href), href).toBe(true);
     expect(new Set(NAV_PAGES.map(([href]) => navSlug(href))).size).toBe(NAV_PAGES.length);
   });
@@ -28,7 +28,7 @@ describe('Sidebar menu permissions', () => {
     const can = (p: string | string[]) => [p].flat().some((s) => held.includes(s));
     expect(hasMenuSettings('HR', held)).toBe(true);
     // …plus everyone's own attendance, leave page and task board
-    expect(hrefs(visibleGroups('HR', can, true))).toEqual(['/attendance', '/leave', '/quotations', '/crm/leads', '/tasks', '/my-tasks']);
+    expect(hrefs(visibleGroups('HR', can, true))).toEqual(['/attendance', '/leave', '/quotations', '/crm/leads', '/tasks']);
   });
 
   it('keeps the built-in menu until then, and pre-ticks it', () => {

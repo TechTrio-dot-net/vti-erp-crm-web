@@ -187,12 +187,13 @@ type RoleRow = typeof roles.$inferSelect;
 async function presentRoles(rows: RoleRow[]) {
   const counts = rows.length
     ? await db
-        .select({ role: users.role, n: count() })
-        .from(users)
-        .where(inArray(users.role, rows.map((r) => r.slug) as never[]))
-        .groupBy(users.role)
+        .select({ role: roles.slug, n: count() })
+        .from(roles)
+        .innerJoin(users, sql`${roles.slug} = ANY(${users.role} || ${users.extraRoles})`)
+        .where(inArray(roles.slug, rows.map((r) => r.slug)))
+        .groupBy(roles.slug)
     : [];
-  const byRole = new Map(counts.map((c) => [c.role as string, Number(c.n)]));
+  const byRole = new Map(counts.map((c) => [c.role, Number(c.n)]));
   return rows.map((role) => ({
     id: role.id,
     name: role.name,
@@ -281,7 +282,7 @@ router.put('/admin/roles/:id', requirePermission('roles.manage'), async (req, re
 router.delete('/admin/roles/:id', requirePermission('roles.manage'), async (req, res) => {
   const role = await findRole((req.params.id as string));
   if (role.isSystem) throw conflict('System roles cannot be deleted.');
-  const [{ n }] = await db.select({ n: count() }).from(users).where(sql`${users.role} = ${role.slug}`);
+  const [{ n }] = await db.select({ n: count() }).from(users).where(sql`${role.slug} = ANY(${users.role} || ${users.extraRoles})`);
   if (Number(n) > 0) throw conflict('This role is assigned to users. Reassign them before deleting it.');
   await db.delete(roles).where(eq(roles.id, role.id));
   invalidateRoleCache();

@@ -1,11 +1,11 @@
 "use client";
 
+import { useActingRole } from "@/lib/useRoles";
 import { useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
 import { isBdm, type CrmLead } from "@/lib/crm";
-import { useAuthStore } from "@/store/auth";
 import { useCrmUi } from "@/store/crm";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -18,7 +18,7 @@ const SOURCES = ["walk-in", "phone call", "website", "referral", "instagram", "f
 
 export function AddInquiryDialog() {
   const { inquiryOpen, closeInquiry, openLead } = useCrmUi();
-  const role = useAuthStore((s) => s.user?.role);
+  const role = useActingRole("crm");
   const queryClient = useQueryClient();
   const { data: services } = useServices();
   const { data: bdms } = useBdms();
