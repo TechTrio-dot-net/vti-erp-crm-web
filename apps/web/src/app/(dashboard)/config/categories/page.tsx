@@ -5,7 +5,7 @@ import { MasterPage, activeColumn } from "@/components/crm/MasterPage";
 
 export default function MainCategoryPage() {
   return (
-    <AdminOnly>
+    <AdminOnly permission="masters.categories">
       <MasterPage
         title="Main Category Master"
         subtitle="Top-level categories for services"

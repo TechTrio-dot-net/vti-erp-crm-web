@@ -89,7 +89,7 @@ export function invalidateAuthUser(userId?: string): void {
   else authCache.clear();
 }
 
-async function loadAuthUser(userId: string): Promise<AuthUser | null> {
+export async function loadAuthUser(userId: string): Promise<AuthUser | null> {
   const cached = authCache.get(userId);
   if (cached && cached.expires > Date.now()) return cached.user;
 
@@ -148,12 +148,23 @@ export async function authMiddleware(req: AuthRequest, res: Response, next: Next
  * Finds a held role that passes `test`, widest for the area first, and handles the rest of the request as that
  * role, so its own limits (a BDM's own leads, say) apply. False, changing nothing, when no held role passes.
  */
-export function actAs(req: AuthRequest, test: (role: string) => boolean, area: RoleArea = 'work'): boolean {
+export function actAs(req: AuthRequest, test: (role: string) => boolean, area: RoleArea = 'work', options: { menu?: boolean } = {}): boolean {
   if (!req.user) return false;
-  const role = rolesByArea(req.user.roles, area).find(test);
+  const role = rolesByArea(req.user.roles, area).find(test) ?? (options.menu !== false ? menuRole(req, test) : undefined);
   if (!role) return false;
   req.user.role = role as Role;
   return true;
+}
+
+/**
+ * Roles a ticked menu page may stand in as (lib/menuApi.ts), narrowest first. Never Super Admin, a BDM (whose
+ * screens show only their own leads) or a client.
+ */
+const MENU_STAND_INS = ['HR', 'PROJECT_MANAGER', 'VTI_COORDINATION', 'COORDINATION', 'VTI_ADMIN', 'ADMIN', 'MANAGEMENT'];
+
+/** For a request with a menu grant: the narrowest stand-in role that passes `test` */
+function menuRole(req: AuthRequest, test: (role: string) => boolean): string | undefined {
+  return (req as AuthRequest & { menuGrant?: string[] }).menuGrant?.length ? MENU_STAND_INS.find(test) : undefined;
 }
 
 /** The area whose role order a permission-matrix resource follows */

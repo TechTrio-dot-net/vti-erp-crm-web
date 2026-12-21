@@ -157,7 +157,8 @@ router.get('/payments/options', (_req, res) => {
 /** The payments list: quotations out with clients, and any other open quotation with money against it */
 router.get('/payments', async (req, res) => {
   const user = erpUser(req);
-  authorize(user.can('payments.record') && policy.viewAny(user));
+  // The permission alone opens the list: it holds the quotations the person can see (visibleTo), however few
+  authorize(user.can('payments.record'));
 
   const input = Input.from(req.query);
   const status = input.oneOf('status', ['pending', 'unpaid', 'partial', 'paid', 'completed'] as const, 'That is not a valid payment status.');

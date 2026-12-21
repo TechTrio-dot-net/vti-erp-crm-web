@@ -14,7 +14,8 @@ export function roleOrPermission(roles: string[], permission: string): RequestHa
         res.status(401).json({ message: 'Not authenticated' });
         return;
       }
-      if (actAs(req as AuthRequest, (role) => roles.includes(role))) return next();
+      // A permission of its own: a ticked menu page never stands in for it
+      if (actAs(req as AuthRequest, (role) => roles.includes(role), 'work', { menu: false })) return next();
       const erp = await loadErpUser(user.id);
       if (erp?.can(permission)) return next();
       res.status(403).json({ message: 'Forbidden' });

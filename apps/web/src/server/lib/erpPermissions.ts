@@ -78,6 +78,26 @@ export const PERMISSIONS: Record<string, [string, string]> = {
 
 export const ALL_PERMISSIONS = Object.keys(PERMISSIONS);
 
+/**
+ * Permissions that are no use without another: ticking one also gives what it needs, so a tick in Roles &
+ * Permissions works on its own (editing a quotation needs seeing it, managing employees needs seeing them).
+ */
+export const IMPLIED_PERMISSIONS: Record<string, string[]> = {
+  'quotations.view_all': ['quotations.view'],
+  'quotations.update': ['quotations.view'],
+  'quotations.delete': ['quotations.view'],
+  'employees.manage': ['employees.view'],
+  'attendance.manage': ['attendance.view_all'],
+  'business_report.manage_targets': ['business_report.view_all'],
+};
+
+/** The permissions with everything they imply */
+export function withImplied(permissions: readonly string[]): string[] {
+  const out = new Set(permissions);
+  for (const slug of permissions) for (const implied of IMPLIED_PERMISSIONS[slug] ?? []) out.add(implied);
+  return [...out];
+}
+
 /** Roles that hold every permission, whatever their row says */
 export const SUPER_ROLES = ['SUPER_ADMIN', 'MANAGEMENT'];
 

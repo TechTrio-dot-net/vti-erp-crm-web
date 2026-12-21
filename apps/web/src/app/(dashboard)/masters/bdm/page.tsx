@@ -15,7 +15,7 @@ import { AdminOnly, DataTable, ErrorState, LoadingBlock, PageHeader, selectCls, 
 const EMPTY = { name: "", username: "", email: "", phone: "", password: "", divisionId: "", weeklyLeadTarget: "0", weeklyRevenueTarget: "0", rotationPosition: "0", isActive: true };
 
 export default function BdmMasterPage() {
-  return <AdminOnly><BdmMaster /></AdminOnly>;
+  return <AdminOnly permission="masters.bdm"><BdmMaster /></AdminOnly>;
 }
 
 function BdmMaster() {

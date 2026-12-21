@@ -2,6 +2,7 @@
  * ERP Module Routes - per ERP-SYSTEM-BLUEPRINT.md
  * Modules: auth, hr, sales, marketing, product, support, finance, operations, legal, it
  */
+import { menuGrant } from '../lib/menuApi';
 import { Express } from 'express';
 import authRoutes from './auth/auth.routes';
 import { erpRouter } from '../erp/index';
@@ -48,6 +49,8 @@ import assistantRoutes from '../routes/assistant';
 
 export function setupModules(app: Express) {
   // Auth module (blueprint: POST /auth/login, /auth/refresh, GET /auth/me)
+  // Pages ticked under Menu in Roles & Permissions open the requests they make (lib/menuApi.ts)
+  app.use('/api', menuGrant);
   app.use('/api/auth', authRoutes);
 
   // Quotations, pricing, payments, service catalog, roles & permissions, settings, activity log

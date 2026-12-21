@@ -5,7 +5,7 @@ import { and, asc, desc, eq, inArray, isNull, lt, ne, sql, type SQL } from 'driz
 import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 import { db } from '../db/index';
 import { activities, attendance, clients, files, projectRawData, projects, taskSubmissions, tasks, users } from '../db/schema';
-import { authMiddleware, type AuthRequest } from '../lib/auth';
+import { actAs, authMiddleware, type AuthRequest } from '../lib/auth';
 import { HttpError, optionalId, sendError, uuidParam } from '../lib/http';
 import { APP_TIMEZONE, todayLocal } from '../lib/crm';
 import { MAX_UPLOAD_BYTES, getObject, presignedGetUrl } from '../lib/storage';
@@ -72,13 +72,17 @@ function handle(fallback: string, fn: (req: AuthRequest, res: Response) => Promi
 }
 
 function requireMonitor(req: AuthRequest): void {
-  if (!canMonitorProduction(req.user!.role)) throw new HttpError(403, 'Forbidden');
+  if (!actAs(req, canMonitorProduction)) throw new HttpError(403, 'Forbidden');
 }
 
 /** Production staff, coordination, admins and BDMs reach this module; clients and unrelated roles don't */
 router.use((req: AuthRequest, res, next) => {
   const role = req.user!.role;
   if (role === 'CLIENT') return res.status(403).json({ message: 'Forbidden' });
+  // Production Control / Overview ticked under Menu (lib/menuApi.ts): the page works as it does for coordination
+  const ticked = (req as AuthRequest & { menuGrant?: string[] }).menuGrant ?? [];
+  if (ticked.includes('nav.production.manage')) actAs(req, canManageProduction);
+  else if (ticked.includes('nav.production.admin')) actAs(req, canMonitorProduction);
   next();
 });
 

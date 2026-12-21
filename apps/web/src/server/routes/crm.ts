@@ -15,7 +15,7 @@ import {
   whatsappLogs,
   type LeadStage,
 } from '../db/schema';
-import { authMiddleware, invalidateAuthUser, type AuthRequest } from '../lib/auth';
+import { actAs, authMiddleware, invalidateAuthUser, type AuthRequest } from '../lib/auth';
 import {
   BDM_ROLE,
   CLOSED_STAGES,
@@ -501,7 +501,7 @@ router.patch('/bdms/:id', roleOrPermission(CRM_ADMIN_ROLES, 'masters.bdm'), asyn
 
 async function setRotation(req: AuthRequest, res: Response, start: boolean) {
   const id = req.params.id as string;
-  if (!isCrmAdmin(req.user!.role) && req.user!.id !== id) {
+  if (req.user!.id !== id && !actAs(req, isCrmAdmin)) {
     return res.status(403).json({ message: 'You can only start or stop yourself' });
   }
   const [bdm] = await db.select({ id: users.id, isActive: users.isActive }).from(users).where(and(eq(users.id, id), eq(users.role, BDM_ROLE))).limit(1);

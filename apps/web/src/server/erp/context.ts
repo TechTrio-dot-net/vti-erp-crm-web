@@ -3,7 +3,7 @@ import { eq } from 'drizzle-orm';
 import { db } from '../db/index';
 import { roles, users } from '../db/schema';
 import { authMiddleware, type AuthRequest } from '../lib/auth';
-import { ALL_PERMISSIONS, isSuperRole } from '../lib/erpPermissions';
+import { ALL_PERMISSIONS, isSuperRole, withImplied } from '../lib/erpPermissions';
 import { rolesOf } from '../../lib/roles';
 import { forbidden } from './errors';
 
@@ -58,7 +58,7 @@ export function humanizeRole(slug: string): string {
 export async function permissionsForRole(slug: string): Promise<{ role: RoleRow | null; permissions: string[]; isSuperAdmin: boolean }> {
   const role = await roleBySlug(slug);
   const isSuperAdmin = isSuperRole(slug);
-  return { role, isSuperAdmin, permissions: isSuperAdmin ? [...ALL_PERMISSIONS] : (role?.permissions ?? []) };
+  return { role, isSuperAdmin, permissions: isSuperAdmin ? [...ALL_PERMISSIONS] : withImplied(role?.permissions ?? []) };
 }
 
 /** What several roles of one person grant together */

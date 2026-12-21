@@ -1,6 +1,6 @@
 "use client";
 
-import { useActingRole, useRoles } from "@/lib/useRoles";
+import { useActingRole, useRoles, useTickedMenuPage } from "@/lib/useRoles";
 import { useQuery } from "@tanstack/react-query";
 import { Download, WifiOff } from "lucide-react";
 import { api } from "@/lib/api";
@@ -256,13 +256,16 @@ export function StatusLegend({ of = "stage" }: { of?: "stage" | "outcome" | "won
 
 /**
  * CRM admins only; `coordination` also lets the coordination role in (lost leads, weekly targets); `permission`
- * lets in anyone whose role is given it in Roles & Permissions (the API checks it again).
+ * lets in anyone whose role is given it in Roles & Permissions, and so does ticking the page under Menu there (the
+ * API checks both again).
  */
 export function AdminOnly({ children, coordination = false, bdm = false, permission }: { children: React.ReactNode; coordination?: boolean; bdm?: boolean; permission?: string }) {
   const me = useMe();
   const byRole = useRoles().some((role) => isCrmAdmin(role) || (coordination && isCoordination(role)) || (bdm && isBdm(role)));
-  const allowed = byRole || (!!permission && me.can(permission));
-  if (!allowed && permission && me.isLoading) return <LoadingBlock rows={4} />;
+  // A page ticked under Menu in Roles & Permissions opens for any role (the API lets its requests through too)
+  const ticked = useTickedMenuPage();
+  const allowed = byRole || !!ticked || (!!permission && me.can(permission));
+  if (!allowed && me.isLoading) return <LoadingBlock rows={4} />;
   if (!allowed) {
     return <ErrorState message="This page is only available to CRM admins" />;
   }

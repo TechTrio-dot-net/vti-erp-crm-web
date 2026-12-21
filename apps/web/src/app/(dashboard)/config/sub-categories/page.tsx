@@ -12,7 +12,7 @@ export default function SubCategoryPage() {
   });
   const parentName = (id: unknown) => mains?.find((m) => m.id === id)?.name ?? "—";
   return (
-    <AdminOnly>
+    <AdminOnly permission="masters.categories">
       <MasterPage
         title="Sub Category Master"
         subtitle="Sub categories under each main category"

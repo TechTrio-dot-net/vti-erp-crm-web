@@ -53,6 +53,8 @@ const PERMISSION_CRM_REQUESTS: { path: RegExp; method?: string; permissions: str
   { path: /^\/bdms$/, method: 'GET', permissions: ['crm.transfer', 'crm.campaigns.manage', 'crm.leads.assign'] },
   { path: /^\/leads\/[^/]+\/assign$/, method: 'POST', permissions: ['crm.leads.assign'] },
   { path: /^\/leads\/[^/]+$/, method: 'DELETE', permissions: ['crm.leads.delete'] },
+  { path: /^\/bdms(\/[^/]+)?$/, method: 'POST', permissions: ['masters.bdm'] },
+  { path: /^\/bdms\/[^/]+$/, method: 'PATCH', permissions: ['masters.bdm'] },
 ];
 
 /**
@@ -65,7 +67,8 @@ export function requireCrm(req: Request, res: Response, next: NextFunction): voi
   // Someone who is also a CRM admin or project manager keeps that wider access
   const wider = !!user?.roles.some((role) => role !== BDM_ROLE && CRM_ROLES.includes(role));
   if (!wider && req.method === 'GET' && COORDINATION_CRM_READS.some((re) => re.test(path)) && actAs(req as AuthRequest, isCoordination)) return next();
-  if (user && !user.roles.some((role) => CRM_ROLES.includes(role))) {
+  // A ticked menu page (lib/menuApi.ts) is handled by the role check below
+  if (user && !user.roles.some((role) => CRM_ROLES.includes(role)) && !(req as { menuGrant?: string[] }).menuGrant) {
     const rule = PERMISSION_CRM_REQUESTS.find((r) => r.path.test(path) && (!r.method || r.method === req.method));
     if (rule) {
       loadErpUser(user.id)
