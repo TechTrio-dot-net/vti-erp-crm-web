@@ -19,7 +19,7 @@ type Campaign = {
 };
 
 export default function CampaignAdjustmentPage() {
-  return <AdminOnly><CampaignAdjustment /></AdminOnly>;
+  return <AdminOnly permission="crm.campaigns.manage"><CampaignAdjustment /></AdminOnly>;
 }
 
 function CampaignAdjustment() {

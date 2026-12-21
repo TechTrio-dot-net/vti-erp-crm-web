@@ -16,7 +16,7 @@ type Assignment = { id: string; reason: string; note: string | null; createdAt: 
 const REASONS: Record<string, string> = { auto: "Auto rotation", manual: "Manual", transfer: "Transfer", leave: "Leave", campaign: "Campaign rule" };
 
 export default function LeadTransferPage() {
-  return <AdminOnly><LeadTransfer /></AdminOnly>;
+  return <AdminOnly permission="crm.transfer"><LeadTransfer /></AdminOnly>;
 }
 
 function LeadTransfer() {

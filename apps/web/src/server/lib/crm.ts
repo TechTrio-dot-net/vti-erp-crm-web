@@ -3,6 +3,7 @@ import type { PgColumn } from 'drizzle-orm/pg-core';
 import type { Request, Response, NextFunction } from 'express';
 import { actAs, type AuthRequest } from './auth';
 import { HttpError } from './http';
+import { loadErpUser } from '../erp/context';
 
 /** Business day boundaries (reports bucket by local date, not UTC) */
 export const APP_TIMEZONE = process.env.APP_TIMEZONE || 'Asia/Kolkata';
@@ -41,13 +42,38 @@ export const requireCrmAdmin = requireRoles(CRM_ADMIN_ROLES);
  */
 export const requireSuperAdmin = requireRoles(['SUPER_ADMIN']);
 
-/** CRM roles pass; coordination may only make the read-only requests in COORDINATION_CRM_READS */
+/**
+ * CRM requests a role without CRM access may still make when Roles & Permissions grants it the permission (an
+ * Ads Team member given "Campaign lead – BDM adjustment rules", say). The route checks the permission again.
+ */
+const PERMISSION_CRM_REQUESTS: { path: RegExp; method?: string; permissions: string[] }[] = [
+  { path: /^\/campaigns(\/(rules|reassign))?$/, permissions: ['crm.campaigns.manage'] },
+  { path: /^\/(transfer|assignments)$/, permissions: ['crm.transfer'] },
+  { path: /^\/leaves(\/[^/]+)?$/, permissions: ['crm.transfer'] },
+  { path: /^\/bdms$/, method: 'GET', permissions: ['crm.transfer', 'crm.campaigns.manage', 'crm.leads.assign'] },
+  { path: /^\/leads\/[^/]+\/assign$/, method: 'POST', permissions: ['crm.leads.assign'] },
+  { path: /^\/leads\/[^/]+$/, method: 'DELETE', permissions: ['crm.leads.delete'] },
+];
+
+/**
+ * CRM roles pass; coordination may only make the read-only requests in COORDINATION_CRM_READS; anyone else only
+ * the requests in PERMISSION_CRM_REQUESTS their permissions allow.
+ */
 export function requireCrm(req: Request, res: Response, next: NextFunction): void {
   const path = (req.baseUrl + req.path).replace(/^\/api\/crm/, '');
   const user = (req as AuthRequest).user;
   // Someone who is also a CRM admin or project manager keeps that wider access
   const wider = !!user?.roles.some((role) => role !== BDM_ROLE && CRM_ROLES.includes(role));
   if (!wider && req.method === 'GET' && COORDINATION_CRM_READS.some((re) => re.test(path)) && actAs(req as AuthRequest, isCoordination)) return next();
+  if (user && !user.roles.some((role) => CRM_ROLES.includes(role))) {
+    const rule = PERMISSION_CRM_REQUESTS.find((r) => r.path.test(path) && (!r.method || r.method === req.method));
+    if (rule) {
+      loadErpUser(user.id)
+        .then((erp) => (erp && rule.permissions.some((p) => erp.can(p)) ? next() : void res.status(403).json({ message: 'Forbidden' })))
+        .catch(next);
+      return;
+    }
+  }
   requireRoles(CRM_ROLES)(req, res, next);
 }
 

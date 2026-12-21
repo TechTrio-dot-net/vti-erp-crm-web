@@ -4,6 +4,7 @@ import { useActingRole, useRoles } from "@/lib/useRoles";
 import { useQuery } from "@tanstack/react-query";
 import { Download, WifiOff } from "lucide-react";
 import { api } from "@/lib/api";
+import { useMe } from "@/lib/erp/me";
 import { addDays, today, type Bdm, isCoordination, isBdm, isCrmAdmin, OUTCOME_LEGEND, STAGE_LEGEND, WON_LOST_LEGEND } from "@/lib/crm";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -253,9 +254,15 @@ export function StatusLegend({ of = "stage" }: { of?: "stage" | "outcome" | "won
   );
 }
 
-/** CRM admins only; `coordination` also lets the coordination role in (lost leads, weekly targets) */
-export function AdminOnly({ children, coordination = false, bdm = false }: { children: React.ReactNode; coordination?: boolean; bdm?: boolean }) {
-  const allowed = useRoles().some((role) => isCrmAdmin(role) || (coordination && isCoordination(role)) || (bdm && isBdm(role)));
+/**
+ * CRM admins only; `coordination` also lets the coordination role in (lost leads, weekly targets); `permission`
+ * lets in anyone whose role is given it in Roles & Permissions (the API checks it again).
+ */
+export function AdminOnly({ children, coordination = false, bdm = false, permission }: { children: React.ReactNode; coordination?: boolean; bdm?: boolean; permission?: string }) {
+  const me = useMe();
+  const byRole = useRoles().some((role) => isCrmAdmin(role) || (coordination && isCoordination(role)) || (bdm && isBdm(role)));
+  const allowed = byRole || (!!permission && me.can(permission));
+  if (!allowed && permission && me.isLoading) return <LoadingBlock rows={4} />;
   if (!allowed) {
     return <ErrorState message="This page is only available to CRM admins" />;
   }
