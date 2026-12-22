@@ -17,6 +17,7 @@ import {
 } from '../lib/crm';
 import { HttpError, optionalId, sendError } from '../lib/http';
 import { isConnected } from '../services/calls';
+import { fetchMetaCampaigns, metaAdsConfigured, syncMetaInsights } from '../services/metaInsights';
 
 const router = Router();
 router.use(authMiddleware, requireCrm);
@@ -641,6 +642,71 @@ router.get('/source-summary', requireCrmAdmin, async (req: AuthRequest, res) => 
     res.json({ range: { from, to }, dates: daysBetween(from, to).reverse(), cells });
   } catch (err) {
     sendError(res, err, 'Failed to load source summary');
+  }
+});
+
+/**
+ * Meta Ads: what each campaign cost against what it produced in the CRM.
+ *
+ * Spend comes from ad_insights (the 'meta-insights' job), outcomes from leads created in the period.
+ * The two are joined on campaign NAME, because that is all a sheet-fed lead carries today — so a
+ * campaign renamed in Meta mid-period splits into two rows until leads store the campaign id.
+ */
+router.get('/meta-ads', requireCrmAdmin, async (req: AuthRequest, res) => {
+  try {
+    const { from, to } = dateRange(req.query, 30);
+    const data = await rows(sql`
+      WITH spend AS (
+        SELECT i.campaign_name AS campaign, max(i.campaign_id) AS "campaignId",
+          sum(i.spend)::float8 AS spend, sum(i.impressions)::bigint AS impressions,
+          sum(i.clicks)::bigint AS clicks, sum(i.reach)::bigint AS reach,
+          sum(i.leads)::int AS "metaLeads", max(i.currency) AS currency
+        FROM ad_insights i WHERE i.date BETWEEN ${from} AND ${to} GROUP BY 1
+      ),
+      crm AS (
+        SELECT coalesce(nullif(btrim(l.campaign), ''), '(no campaign)') AS campaign,
+          count(*)::int AS leads,
+          count(*) FILTER (WHERE EXISTS (
+            SELECT 1 FROM lead_followups f WHERE f.lead_id = l.id
+              AND (f.outcome IN ('INTERESTED', 'CONVERTED') OR f.interested IS TRUE)))::int AS interested,
+          count(*) FILTER (WHERE l.stage = 'WON')::int AS won,
+          count(*) FILTER (WHERE l.stage = 'LOST')::int AS lost,
+          coalesce(sum(l.estimated_value) FILTER (WHERE l.stage = 'WON'), 0)::float8 AS revenue
+        FROM leads l WHERE ${day('l.created_at')} BETWEEN ${from} AND ${to} GROUP BY 1
+      )
+      SELECT coalesce(spend.campaign, crm.campaign) AS campaign, spend."campaignId",
+        coalesce(spend.spend, 0) AS spend, coalesce(spend.impressions, 0) AS impressions,
+        coalesce(spend.clicks, 0) AS clicks, coalesce(spend.reach, 0) AS reach,
+        coalesce(spend."metaLeads", 0) AS "metaLeads", spend.currency,
+        coalesce(crm.leads, 0) AS leads, coalesce(crm.interested, 0) AS interested,
+        coalesce(crm.won, 0) AS won, coalesce(crm.lost, 0) AS lost, coalesce(crm.revenue, 0) AS revenue
+      FROM spend FULL JOIN crm ON crm.campaign = spend.campaign
+      ORDER BY 3 DESC, 9 DESC`);
+    const [synced] = await rows<{ lastSyncedAt: string | null; days: number }>(sql`
+      SELECT max(i.synced_at) AS "lastSyncedAt", count(DISTINCT i.date)::int AS days
+      FROM ad_insights i WHERE i.date BETWEEN ${from} AND ${to}`);
+    res.json({ range: { from, to }, rows: data, spendConnected: metaAdsConfigured(), ...synced });
+  } catch (err) {
+    sendError(res, err, 'Failed to load the Meta Ads report');
+  }
+});
+
+/** Campaigns as they stand in Meta right now — live, not from ad_insights */
+router.get('/meta-ads/campaigns', requireCrmAdmin, async (_req: AuthRequest, res) => {
+  try {
+    res.json({ connected: metaAdsConfigured(), rows: await fetchMetaCampaigns() });
+  } catch (err) {
+    sendError(res, err, 'Failed to load Meta campaigns');
+  }
+});
+
+/** Pull spend now instead of waiting for the half-hourly job */
+router.post('/meta-ads/sync', requireCrmAdmin, async (req: AuthRequest, res) => {
+  try {
+    const { from, to } = dateRange(req.query, 7);
+    res.json(await syncMetaInsights({ from, to }));
+  } catch (err) {
+    sendError(res, err, 'Failed to sync Meta ad spend');
   }
 });
 

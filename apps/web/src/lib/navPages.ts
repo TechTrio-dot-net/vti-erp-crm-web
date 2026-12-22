@@ -55,9 +55,10 @@ export const NAV_PAGES: [string, string, string][] = [
   ["/tasks", "Task Board: projects and videos", "Product"],
   ["/time-tracking", "Time Tracking", "Product"],
 
-  ["/content-calendar", "Content Calendar", "Marketing"],
-  ["/ads", "Ads Tracking", "Marketing"],
-  ["/marketing", "Marketing", "Marketing"],
+  ["/crm-admin/meta-ads", "Meta Ads Performance", "Meta Ads"],
+  ["/marketing", "Marketing", "Meta Ads"],
+  ["/ads", "Ads Tracking", "Meta Ads"],
+  ["/content-calendar", "Content Calendar", "Meta Ads"],
 
   ["/hr/divisions", "Division", "HR Department"],
   ["/hr/salaries", "Monthly Salary", "HR Department"],

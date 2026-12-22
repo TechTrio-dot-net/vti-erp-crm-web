@@ -102,6 +102,13 @@ export const NAV: NavGroup[] = [
     { href: "/crm-admin/old-crm",        label: "Old CRM Archive",                roles: CRM_ADMIN_ROLES },
     { href: "/crm-admin/campaigns",      label: "Campaign Lead - BDM Adjustment", roles: CRM_ADMIN_ROLES, permission: "crm.campaigns.manage" },
   ]},
+  // Everything that spends on ads or plans what goes out, in one place
+  { section: "Meta Ads", icon: Megaphone, items: [
+    { href: "/crm-admin/meta-ads", label: "Meta Ads Performance", icon: TrendingUp, roles: CRM_ADMIN_ROLES },
+    { href: "/marketing",          label: "Marketing",            icon: Megaphone },
+    { href: "/ads",                label: "Ads Tracking",         icon: TrendingUp },
+    { href: "/content-calendar",   label: "Content Calendar",     icon: Calendar },
+  ]},
   { section: "Masters", icon: Database, roles: CRM_ADMIN_ROLES, items: [
     { href: "/masters/bdm",      label: "BDM Master", roles: CRM_ADMIN_ROLES, permission: "masters.bdm" },
   ]},
@@ -122,11 +129,6 @@ export const NAV: NavGroup[] = [
     { href: "/projects",      label: "Projects",      icon: FolderKanban },
     { href: "/tasks",         label: "Task Board",    icon: CheckSquare, always: true, contentGrant: true },
     { href: "/time-tracking", label: "Time Tracking", icon: Clock },
-  ]},
-  { section: "Marketing", icon: Megaphone, items: [
-    { href: "/content-calendar", label: "Content Calendar", icon: Calendar },
-    { href: "/ads",              label: "Ads Tracking",     icon: TrendingUp },
-    { href: "/marketing",        label: "Marketing",        icon: Megaphone },
   ]},
   { section: "HR Department", icon: Briefcase, items: [
     { href: "/hr/divisions",    label: "Division",         roles: HR_ROLES },

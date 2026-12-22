@@ -268,7 +268,7 @@ async function syncSheet(source: LeadSource, summary: SyncSummary): Promise<Sync
 
 // ─── Meta Lead Ads ───────────────────────────────────────────────────────────────────────────────────────────
 
-const GRAPH = `https://graph.facebook.com/${process.env.META_GRAPH_VERSION || 'v21.0'}`;
+const GRAPH = `https://graph.facebook.com/${process.env.META_GRAPH_VERSION || 'v23.0'}`;
 const LEAD_FIELDS = 'id,created_time,field_data,ad_name,adset_name,campaign_name,form_id,platform,is_organic';
 
 export const metaConfigured = () => !!process.env.META_ACCESS_TOKEN;
@@ -299,7 +299,7 @@ function flattenMetaLead(lead: MetaLead): Record<string, unknown> {
   };
 }
 
-async function graphGet<T>(path: string): Promise<T> {
+export async function graphGet<T>(path: string): Promise<T> {
   const url = path.startsWith('http') ? path : `${GRAPH}/${path}${path.includes('?') ? '&' : '?'}access_token=${encodeURIComponent(process.env.META_ACCESS_TOKEN!)}`;
   const res = await fetch(url, { signal: AbortSignal.timeout(30_000) });
   const data = (await res.json()) as T & { error?: { message: string } };

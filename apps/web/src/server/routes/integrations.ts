@@ -361,7 +361,7 @@ router.get('/health', async (_req, res) => {
       checks.push({ key: 'meta', name: 'Meta Lead Ads (direct)', status: 'off', detail: 'Not connected — leads arrive through the Google Sheet instead', fix: 'Optional: set META_ACCESS_TOKEN, META_APP_SECRET, META_VERIFY_TOKEN for instant leads' });
     } else {
       try {
-        const r = await fetch(`https://graph.facebook.com/${process.env.META_GRAPH_VERSION || 'v21.0'}/me?fields=id,name&access_token=${encodeURIComponent(process.env.META_ACCESS_TOKEN)}`, { signal: timeout });
+        const r = await fetch(`https://graph.facebook.com/${process.env.META_GRAPH_VERSION || 'v23.0'}/me?fields=id,name&access_token=${encodeURIComponent(process.env.META_ACCESS_TOKEN)}`, { signal: timeout });
         const body = (await r.json()) as { name?: string; error?: { message: string } };
         const webhookReady = !!(process.env.META_APP_SECRET && process.env.META_VERIFY_TOKEN && publicApiUrl());
         checks.push(r.ok

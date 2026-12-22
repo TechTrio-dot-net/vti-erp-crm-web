@@ -688,6 +688,36 @@ export const adCampaigns = pgTable(
   (t) => [index().on(t.projectId), index().on(t.platform), index().on(t.status), index().on(t.startDate)]
 );
 
+/**
+ * What Meta Ads delivered and charged, one row per ad per day, pulled from the Insights API by the
+ * 'meta-insights' job. Meta revises recent days as attribution settles, so the job re-pulls the last
+ * week and overwrites by (date, adId) instead of appending.
+ */
+export const adInsights = pgTable(
+  'ad_insights',
+  {
+    id: id(),
+    /** Business-local day of the spend, as Meta reports it for the ad account */
+    date: date().notNull(),
+    accountId: text().notNull(),
+    campaignId: text().notNull(),
+    campaignName: text().notNull(),
+    adsetId: text(),
+    adsetName: text(),
+    adId: text().notNull(),
+    adName: text(),
+    spend: doublePrecision().notNull().default(0),
+    impressions: bigint({ mode: 'number' }).notNull().default(0),
+    reach: bigint({ mode: 'number' }).notNull().default(0),
+    clicks: bigint({ mode: 'number' }).notNull().default(0),
+    /** Leads Meta itself counted for the ad (its own attribution, not the CRM's) */
+    leads: integer().notNull().default(0),
+    currency: text(),
+    syncedAt: ts().notNull().defaultNow(),
+  },
+  (t) => [uniqueIndex().on(t.date, t.adId), index().on(t.campaignId), index().on(t.date)]
+);
+
 export const leads = pgTable(
   'leads',
   {

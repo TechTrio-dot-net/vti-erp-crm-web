@@ -4,6 +4,7 @@ import { jobRuns } from '../db/schema';
 import { background } from '../lib/background';
 import { runDeadlineReminders } from './deadlineReminder';
 import { syncExotelCalls, syncGoogleSheets, syncMetaForms } from './leadSync';
+import { syncMetaInsights } from '../services/metaInsights';
 import { transcribePending } from '../services/recordings';
 import { runScheduledSnapshots } from '../services/businessReport/snapshots';
 import { runAttendanceChecks } from '../services/attendance';
@@ -27,6 +28,8 @@ interface Job {
 const JOBS: Job[] = [
   { key: 'google-sheets', label: 'Google Sheets sync', everySec: 120, run: syncGoogleSheets },
   { key: 'meta-forms', label: 'Meta lead forms', everySec: 300, run: syncMetaForms },
+  // Ad spend and delivery; re-pulls the last week each time because Meta revises recent days
+  { key: 'meta-insights', label: 'Meta ad spend', everySec: 1800, run: () => syncMetaInsights() },
   { key: 'exotel-calls', label: 'Exotel call status', everySec: 60, run: syncExotelCalls },
   { key: 'call-transcripts', label: 'Call recording transcripts', everySec: 60, run: transcribePending },
   // Yesterday's missing punch-outs and punch-ins: a reminder to each employee and one summary for HR (once per day)

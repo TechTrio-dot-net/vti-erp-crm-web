@@ -54,6 +54,7 @@ export const MENU_API: Record<string, Rule[]> = {
   '/crm-admin/lost': [report('lost'), BDM_LIST],
   '/crm-admin/lost-analysis': [report('lost-analysis'), BDM_LIST],
   '/crm-admin/actual-vs-fb': [report('actual-vs-fb'), BDM_LIST],
+  '/crm-admin/meta-ads': [report('meta-ads'), ['*', /^\/crm\/reports\/meta-ads(\/|$)/], BDM_LIST],
   '/crm-admin/integrations': [['*', /^\/integrations\/sources(\/|$)/], BDM_LIST],
   '/crm-admin/communication': [['GET', /^\/integrations\/health$/], ['*', /^\/calls\/devices(\/|$)/], BDM_LIST],
   '/crm-admin/imports': [['GET', /^\/integrations\/(sources|imports)$/], ['POST', /^\/integrations\/imports\/[^/]+\/(retry|ignore)$/], BDM_LIST],
