@@ -82,6 +82,25 @@ describe('Meta Ads report', () => {
     expect(body.unattributedLeads).toBe(1);
   });
 
+  it('counts name-only leads as unattributed, so ad rows showing zero are explained', async () => {
+    const admin = await actingAsRole('SUPER_ADMIN');
+    await db.insert(adInsights).values([
+      { date: '2026-12-02', accountId: 'act_1', campaignId: '111', campaignName: 'C', adsetId: 's1', adsetName: 'Adset One', adId: 'a1', adName: 'Ad One', spend: 100 },
+    ]);
+    // Every lead predates the id columns: matched to the campaign by name only, and to no ad at all
+    await db.insert(leads).values([
+      { companyName: 'old-1', campaign: 'C', stage: 'AWARENESS', createdAt: at('2026-12-02') },
+      { companyName: 'old-2', campaign: 'C', stage: 'AWARENESS', createdAt: at('2026-12-03') },
+    ]);
+
+    const { body } = await as(admin)
+      .get(`/api/crm/reports/meta-ads/breakdown?campaignId=111&from=${FROM}&to=${TO}`)
+      .expect(200);
+
+    expect(body.rows[0]).toMatchObject({ adId: 'a1', leads: 0 });
+    expect(body.unattributedLeads).toBe(2);
+  });
+
   it('refuses a breakdown with no campaign', async () => {
     const admin = await actingAsRole('SUPER_ADMIN');
     await as(admin).get(`/api/crm/reports/meta-ads/breakdown?from=${FROM}&to=${TO}`).expect(400);

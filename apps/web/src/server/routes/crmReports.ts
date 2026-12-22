@@ -770,11 +770,15 @@ router.get('/meta-ads/breakdown', requireCrmAdmin, async (req: AuthRequest, res)
         coalesce(crm.won, 0) AS won, coalesce(crm.lost, 0) AS lost, coalesce(crm.revenue, 0) AS revenue
       FROM spend FULL JOIN crm ON crm."adId" = spend."adId"
       ORDER BY 5 DESC, 10 DESC`);
-    // Leads on this campaign that carry no ad id: real leads the ad rows above cannot account for
+    // Leads on this campaign that carry no ad id: real leads the ad rows above cannot account for.
+    // Resolved the same way the campaign table resolves them, through the names ad_insights has seen,
+    // or a campaign whose leads all predate the id columns would report none of them here.
     const [rest] = await rows<{ unattributedLeads: number }>(sql`
-      SELECT count(*)::int AS "unattributedLeads" FROM leads l
-      WHERE l.meta_campaign_id = ${campaignId} AND l.meta_ad_id IS NULL
-        AND ${day('l.created_at')} BETWEEN ${from} AND ${to}`);
+      WITH by_name AS (SELECT lower(btrim(i.campaign_name)) AS name, max(i.campaign_id) AS campaign_id FROM ad_insights i GROUP BY 1)
+      SELECT count(*)::int AS "unattributedLeads"
+      FROM leads l LEFT JOIN by_name n ON nullif(btrim(l.meta_campaign_id), '') IS NULL AND n.name = lower(btrim(l.campaign))
+      WHERE coalesce(nullif(btrim(l.meta_campaign_id), ''), n.campaign_id) = ${campaignId}
+        AND l.meta_ad_id IS NULL AND ${day('l.created_at')} BETWEEN ${from} AND ${to}`);
     res.json({ range: { from, to }, campaignId, rows: data, ...rest });
   } catch (err) {
     sendError(res, err, 'Failed to load the campaign breakdown');

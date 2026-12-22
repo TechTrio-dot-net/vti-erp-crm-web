@@ -1,6 +1,6 @@
 "use client";
 
-import { Fragment, useState } from "react";
+import { Fragment, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { ChevronDown, ChevronRight, Megaphone, RefreshCw, Target, Wallet } from "lucide-react";
@@ -148,7 +148,17 @@ function MetaAds() {
                     <Fragment key={r.campaignId ?? r.campaign}>
                       <tr
                         className={r.campaignId ? "cursor-pointer hover:bg-muted/40" : undefined}
-                        onClick={r.campaignId ? () => setOpenId(open ? null : r.campaignId) : undefined}
+                        {...(r.campaignId && {
+                          role: "button",
+                          tabIndex: 0,
+                          "aria-expanded": open,
+                          onClick: () => setOpenId(open ? null : r.campaignId),
+                          onKeyDown: (e: ReactKeyboardEvent) => {
+                            if (e.key !== "Enter" && e.key !== " ") return;
+                            e.preventDefault(); // Space would scroll the page
+                            setOpenId(open ? null : r.campaignId);
+                          },
+                        })}
                       >
                         <td className="font-medium max-w-[22rem] truncate" title={r.campaign}>
                           <span className="inline-flex items-center gap-1">
