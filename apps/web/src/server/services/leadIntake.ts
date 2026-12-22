@@ -13,6 +13,10 @@ export interface IntakeInput {
   city?: string | null;
   source?: string | null;
   campaign?: string | null;
+  /** Meta's campaign id, when the feed carried one */
+  metaCampaignId?: string | null;
+  /** Meta's ad id, when the feed carried one */
+  metaAdId?: string | null;
   adName?: string | null;
   formName?: string | null;
   platform?: string | null;
@@ -110,6 +114,8 @@ export async function intakeLead(input: IntakeInput): Promise<IntakeResult> {
         city: input.city?.trim() || null,
         source: input.source?.trim() || (input.isManual ? 'manual' : 'website'),
         campaign: input.campaign?.trim() || null,
+        metaCampaignId: input.metaCampaignId?.trim() || null,
+        metaAdId: input.metaAdId?.trim() || null,
         adName: input.adName?.trim() || null,
         formName: input.formName?.trim() || null,
         platform: input.platform?.trim() || null,

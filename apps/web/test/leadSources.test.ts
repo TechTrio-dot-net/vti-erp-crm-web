@@ -17,4 +17,15 @@ describe('lead source field mapping', () => {
     });
     expect(lead.notes).not.toContain('company name: +91 79799 5950');
   });
+
+  it("takes Meta's campaign id off the sheet row, prefix stripped, and keeps it out of the notes", () => {
+    const lead = mapLeadFields({ full_name: 'Asha', phone: '+91 79799 5950', campaign_name: 'Tour and Travels', campaign_id: 'c:120252488299450122' });
+
+    expect(lead).toMatchObject({ campaign: 'Tour and Travels', metaCampaignId: '120252488299450122' });
+    expect(lead.notes).not.toContain('campaign id');
+  });
+
+  it('leaves the campaign id empty when the sheet cell is not an id', () => {
+    expect(mapLeadFields({ full_name: 'Asha', phone: '+91 79799 5950', campaign_id: '(#200) Requires permission' })).toMatchObject({ metaCampaignId: '' });
+  });
 });

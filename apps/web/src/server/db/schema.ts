@@ -739,6 +739,10 @@ export const leads = pgTable(
     // Intake
     city: text(),
     campaign: text(),
+    /** Meta's own campaign id, when the feed carried one — the stable key the Meta Ads report joins on */
+    metaCampaignId: text(),
+    /** Meta's own ad id, when the feed carried one — lets the report attribute a lead to one ad */
+    metaAdId: text(),
     adName: text(),
     formName: text(),
     platform: text(),
@@ -782,6 +786,8 @@ export const leads = pgTable(
     index().on(t.phoneNormalized),
     index().on(t.nextFollowupAt),
     index().on(t.campaign),
+    index().on(t.metaCampaignId),
+    index().on(t.metaAdId),
     index().on(t.createdAt),
     index().on(t.closedAt),
   ]

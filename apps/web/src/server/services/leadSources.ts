@@ -20,6 +20,8 @@ const FIELD_ALIASES: Record<string, string[]> = {
   email: ['email', 'email_address', 'your_email'],
   city: ['city', 'town_city', 'town', 'location', 'your_city'],
   campaign: ['campaign_name', 'campaign'],
+  metaCampaignId: ['campaign_id'],
+  metaAdId: ['ad_id'],
   adName: ['ad_name'],
   formName: ['form_name'],
   platform: ['platform'],
@@ -27,10 +29,13 @@ const FIELD_ALIASES: Record<string, string[]> = {
   service: ['service', 'services', 'what_services_are_you_looking_for', 'service_required', 'course', 'interested_in', 'program'],
 };
 
-const IGNORED_EXTRA = new Set(['ad_id', 'adset_id', 'adset_name', 'campaign_id', 'form_id', 'is_organic', 'lead_status']);
+const IGNORED_EXTRA = new Set(['adset_id', 'adset_name', 'form_id', 'is_organic', 'lead_status']);
 
 /** "Town/City", "what services are you looking for?" → town_city, what_services_are_you_looking_for */
 const normalizeKey = (key: string) => key.trim().toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+/** Meta's ids are digits once clean() has taken the sheet's "c:" / "ag:" prefix off */
+const isMetaId = (value: string) => /^\d+$/.test(value);
+
 /** Meta sheets prefix values like "p:+9198…" and "l:1234…" */
 const clean = (value: unknown) => (value == null ? '' : String(value).trim().replace(/^[a-z]{1,2}:/i, ''));
 
@@ -69,6 +74,8 @@ export function mapLeadFields(raw: Record<string, unknown>) {
     email: pick('email', isEmailAddress),
     city: pick('city'),
     campaign: pick('campaign'),
+    metaCampaignId: pick('metaCampaignId', isMetaId),
+    metaAdId: pick('metaAdId', isMetaId),
     adName: pick('adName'),
     formName: pick('formName'),
     platform: pick('platform'),
@@ -133,6 +140,8 @@ export async function importRow(
       email: fields.email || null,
       city: fields.city || null,
       campaign: fields.campaign || null,
+      metaCampaignId: fields.metaCampaignId || null,
+      metaAdId: fields.metaAdId || null,
       adName: fields.adName || null,
       formName: fields.formName || null,
       platform: fields.platform || null,
@@ -269,7 +278,7 @@ async function syncSheet(source: LeadSource, summary: SyncSummary): Promise<Sync
 // ─── Meta Lead Ads ───────────────────────────────────────────────────────────────────────────────────────────
 
 const GRAPH = `https://graph.facebook.com/${process.env.META_GRAPH_VERSION || 'v23.0'}`;
-const LEAD_FIELDS = 'id,created_time,field_data,ad_name,adset_name,campaign_name,form_id,platform,is_organic';
+const LEAD_FIELDS = 'id,created_time,field_data,ad_name,adset_name,campaign_name,campaign_id,ad_id,form_id,platform,is_organic';
 
 export const metaConfigured = () => !!process.env.META_ACCESS_TOKEN;
 
@@ -280,6 +289,8 @@ type MetaLead = {
   ad_name?: string;
   adset_name?: string;
   campaign_name?: string;
+  campaign_id?: string;
+  ad_id?: string;
   form_id?: string;
   platform?: string;
 };
@@ -291,6 +302,8 @@ function flattenMetaLead(lead: MetaLead): Record<string, unknown> {
     id: lead.id,
     created_time: lead.created_time,
     campaign_name: lead.campaign_name,
+    campaign_id: lead.campaign_id,
+    ad_id: lead.ad_id,
     ad_name: lead.ad_name,
     adset_name: lead.adset_name,
     form_id: lead.form_id,

@@ -649,45 +649,135 @@ router.get('/source-summary', requireCrmAdmin, async (req: AuthRequest, res) => 
  * Meta Ads: what each campaign cost against what it produced in the CRM.
  *
  * Spend comes from ad_insights (the 'meta-insights' job), outcomes from leads created in the period.
- * The two are joined on campaign NAME, because that is all a sheet-fed lead carries today — so a
- * campaign renamed in Meta mid-period splits into two rows until leads store the campaign id.
+ * Both sides key on Meta's campaign id, so a campaign renamed mid-period stays one row. Leads imported
+ * before leads.meta_campaign_id existed carry only the campaign name: those are mapped back to the id
+ * through the names ad_insights has seen, and fall back to a name-only row when Meta never reported it.
  */
 router.get('/meta-ads', requireCrmAdmin, async (req: AuthRequest, res) => {
   try {
     const { from, to } = dateRange(req.query, 30);
     const data = await rows(sql`
       WITH spend AS (
-        SELECT i.campaign_name AS campaign, max(i.campaign_id) AS "campaignId",
-          sum(i.spend)::float8 AS spend, sum(i.impressions)::bigint AS impressions,
-          sum(i.clicks)::bigint AS clicks, sum(i.reach)::bigint AS reach,
+        -- counts cast to int, not bigint: pg hands bigint back as a JSON string, which the UI cannot format
+        SELECT i.campaign_id AS key, i.campaign_id AS "campaignId",
+          (array_agg(i.campaign_name ORDER BY i.date DESC))[1] AS campaign,
+          sum(i.spend)::float8 AS spend, sum(i.impressions)::int AS impressions,
+          sum(i.clicks)::int AS clicks, sum(i.reach)::int AS reach,
           sum(i.leads)::int AS "metaLeads", max(i.currency) AS currency
         FROM ad_insights i WHERE i.date BETWEEN ${from} AND ${to} GROUP BY 1
       ),
+      -- shortcut: one id per name, so two campaigns that ever shared a name merge; drop this once every lead has an id
+      by_name AS (SELECT lower(btrim(i.campaign_name)) AS name, max(i.campaign_id) AS campaign_id FROM ad_insights i GROUP BY 1),
+      tagged AS (
+        SELECT l.*, coalesce(nullif(btrim(l.campaign), ''), '(no campaign)') AS campaign_text,
+          coalesce(nullif(btrim(l.meta_campaign_id), ''), n.campaign_id) AS campaign_id
+        FROM leads l LEFT JOIN by_name n ON nullif(btrim(l.meta_campaign_id), '') IS NULL AND n.name = lower(btrim(l.campaign))
+        WHERE ${day('l.created_at')} BETWEEN ${from} AND ${to}
+      ),
       crm AS (
-        SELECT coalesce(nullif(btrim(l.campaign), ''), '(no campaign)') AS campaign,
+        SELECT coalesce(l.campaign_id, 'name:' || l.campaign_text) AS key, l.campaign_id AS "campaignId",
+          (array_agg(l.campaign_text ORDER BY l.created_at DESC))[1] AS campaign,
           count(*)::int AS leads,
           count(*) FILTER (WHERE EXISTS (
             SELECT 1 FROM lead_followups f WHERE f.lead_id = l.id
               AND (f.outcome IN ('INTERESTED', 'CONVERTED') OR f.interested IS TRUE)))::int AS interested,
           count(*) FILTER (WHERE l.stage = 'WON')::int AS won,
           count(*) FILTER (WHERE l.stage = 'LOST')::int AS lost,
+          count(*) FILTER (WHERE l.lead_quality = 'hot')::int AS hot,
+          count(*) FILTER (WHERE l.lead_quality = 'medium')::int AS medium,
+          count(*) FILTER (WHERE l.lead_quality = 'cold')::int AS cold,
           coalesce(sum(l.estimated_value) FILTER (WHERE l.stage = 'WON'), 0)::float8 AS revenue
-        FROM leads l WHERE ${day('l.created_at')} BETWEEN ${from} AND ${to} GROUP BY 1
+        FROM tagged l GROUP BY 1, 2
       )
-      SELECT coalesce(spend.campaign, crm.campaign) AS campaign, spend."campaignId",
+      SELECT coalesce(spend.campaign, crm.campaign) AS campaign,
+        coalesce(spend."campaignId", crm."campaignId") AS "campaignId",
         coalesce(spend.spend, 0) AS spend, coalesce(spend.impressions, 0) AS impressions,
         coalesce(spend.clicks, 0) AS clicks, coalesce(spend.reach, 0) AS reach,
         coalesce(spend."metaLeads", 0) AS "metaLeads", spend.currency,
         coalesce(crm.leads, 0) AS leads, coalesce(crm.interested, 0) AS interested,
-        coalesce(crm.won, 0) AS won, coalesce(crm.lost, 0) AS lost, coalesce(crm.revenue, 0) AS revenue
-      FROM spend FULL JOIN crm ON crm.campaign = spend.campaign
-      ORDER BY 3 DESC, 9 DESC`);
+        coalesce(crm.won, 0) AS won, coalesce(crm.lost, 0) AS lost, coalesce(crm.revenue, 0) AS revenue,
+        coalesce(crm.hot, 0) AS hot, coalesce(crm.medium, 0) AS medium, coalesce(crm.cold, 0) AS cold
+      FROM spend FULL JOIN crm ON crm.key = spend.key
+      ORDER BY spend DESC, leads DESC`);
+    const daily = await rows(sql`
+      WITH byDay AS (
+        SELECT i.date AS day, sum(i.spend)::float8 AS spend, sum(i.impressions)::int AS impressions, sum(i.clicks)::int AS clicks
+        FROM ad_insights i WHERE i.date BETWEEN ${from} AND ${to} GROUP BY 1
+      ),
+      leadsByDay AS (
+        SELECT ${day('l.created_at')} AS day, count(*)::int AS leads,
+          count(*) FILTER (WHERE EXISTS (
+            SELECT 1 FROM lead_followups f WHERE f.lead_id = l.id
+              AND (f.outcome IN ('INTERESTED', 'CONVERTED') OR f.interested IS TRUE)))::int AS interested,
+          count(*) FILTER (WHERE l.stage = 'WON')::int AS won
+        FROM leads l WHERE ${day('l.created_at')} BETWEEN ${from} AND ${to} GROUP BY 1
+      )
+      SELECT to_char(coalesce(d.day, s.day), 'YYYY-MM-DD') AS date,
+        coalesce(s.spend, 0) AS spend, coalesce(s.impressions, 0) AS impressions, coalesce(s.clicks, 0) AS clicks,
+        coalesce(d.leads, 0) AS leads, coalesce(d.interested, 0) AS interested, coalesce(d.won, 0) AS won
+      FROM byDay s FULL JOIN leadsByDay d ON d.day = s.day
+      ORDER BY 1`);
     const [synced] = await rows<{ lastSyncedAt: string | null; days: number }>(sql`
       SELECT max(i.synced_at) AS "lastSyncedAt", count(DISTINCT i.date)::int AS days
       FROM ad_insights i WHERE i.date BETWEEN ${from} AND ${to}`);
-    res.json({ range: { from, to }, rows: data, spendConnected: metaAdsConfigured(), ...synced });
+    res.json({ range: { from, to }, rows: data, daily, spendConnected: metaAdsConfigured(), ...synced });
   } catch (err) {
     sendError(res, err, 'Failed to load the Meta Ads report');
+  }
+});
+
+/**
+ * One campaign, ad by ad: what each ad cost and what it produced in the CRM.
+ *
+ * Leads attribute to an ad through leads.meta_ad_id, so only leads imported with an ad id (or filled in
+ * by the backfill script) land on an ad row; the rest of the campaign's leads come back as
+ * unattributedLeads. Adset grouping is the adset each ad belongs to in ad_insights.
+ */
+router.get('/meta-ads/breakdown', requireCrmAdmin, async (req: AuthRequest, res) => {
+  try {
+    const { from, to } = dateRange(req.query, 30);
+    const campaignId = typeof req.query.campaignId === 'string' ? req.query.campaignId : '';
+    if (!campaignId) throw new HttpError(400, 'campaignId is required');
+    const data = await rows(sql`
+      WITH spend AS (
+        SELECT i.ad_id AS "adId", max(i.ad_name) AS "adName", max(i.adset_id) AS "adsetId",
+          max(i.adset_name) AS "adsetName", sum(i.spend)::float8 AS spend,
+          sum(i.impressions)::int AS impressions, sum(i.clicks)::int AS clicks,
+          sum(i.reach)::int AS reach, sum(i.leads)::int AS "metaLeads"
+        FROM ad_insights i
+        WHERE i.campaign_id = ${campaignId} AND i.date BETWEEN ${from} AND ${to} GROUP BY 1
+      ),
+      crm AS (
+        SELECT l.meta_ad_id AS "adId", count(*)::int AS leads,
+          count(*) FILTER (WHERE EXISTS (
+            SELECT 1 FROM lead_followups f WHERE f.lead_id = l.id
+              AND (f.outcome IN ('INTERESTED', 'CONVERTED') OR f.interested IS TRUE)))::int AS interested,
+          count(*) FILTER (WHERE l.stage = 'WON')::int AS won,
+          count(*) FILTER (WHERE l.stage = 'LOST')::int AS lost,
+          coalesce(sum(l.estimated_value) FILTER (WHERE l.stage = 'WON'), 0)::float8 AS revenue
+        FROM leads l
+        WHERE l.meta_campaign_id = ${campaignId} AND l.meta_ad_id IS NOT NULL
+          AND ${day('l.created_at')} BETWEEN ${from} AND ${to}
+        GROUP BY 1
+      )
+      SELECT coalesce(spend."adId", crm."adId") AS "adId",
+        coalesce(spend."adName", '(ad ' || coalesce(crm."adId", '?') || ')') AS "adName",
+        spend."adsetId", coalesce(spend."adsetName", '(unknown adset)') AS "adsetName",
+        coalesce(spend.spend, 0) AS spend, coalesce(spend.impressions, 0) AS impressions,
+        coalesce(spend.clicks, 0) AS clicks, coalesce(spend.reach, 0) AS reach,
+        coalesce(spend."metaLeads", 0) AS "metaLeads",
+        coalesce(crm.leads, 0) AS leads, coalesce(crm.interested, 0) AS interested,
+        coalesce(crm.won, 0) AS won, coalesce(crm.lost, 0) AS lost, coalesce(crm.revenue, 0) AS revenue
+      FROM spend FULL JOIN crm ON crm."adId" = spend."adId"
+      ORDER BY 5 DESC, 10 DESC`);
+    // Leads on this campaign that carry no ad id: real leads the ad rows above cannot account for
+    const [rest] = await rows<{ unattributedLeads: number }>(sql`
+      SELECT count(*)::int AS "unattributedLeads" FROM leads l
+      WHERE l.meta_campaign_id = ${campaignId} AND l.meta_ad_id IS NULL
+        AND ${day('l.created_at')} BETWEEN ${from} AND ${to}`);
+    res.json({ range: { from, to }, campaignId, rows: data, ...rest });
+  } catch (err) {
+    sendError(res, err, 'Failed to load the campaign breakdown');
   }
 });
 
