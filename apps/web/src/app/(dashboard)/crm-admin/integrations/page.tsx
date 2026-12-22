@@ -11,6 +11,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { AdminOnly, ErrorState, LoadingBlock, PageHeader, selectCls, useBdms, useServices } from "@/components/crm/ui";
+import { SourceLeads, type SourcePick, type SourceRowStatus } from "./SourceLeads";
 
 type Source = {
   id: string; name: string; type: "google_sheet" | "meta";
@@ -49,6 +50,8 @@ function Integrations() {
   const [teamFor, setTeamFor] = useState<{ source: Source; userIds: string[] } | null>(null);
   const [oldFor, setOldFor] = useState<{ source: Source; mode: "team" | "rotation" | "unassigned"; from: string; to: string } | null>(null);
   const { data: bdms } = useBdms();
+  const [leadsFor, setLeadsFor] = useState<SourcePick | null>(null);
+  const showLeads = (s: Source, status: SourceRowStatus, owner = "") => setLeadsFor({ sourceId: s.id, sourceName: s.name, status, owner });
   const refresh = () => queryClient.invalidateQueries({ queryKey: ["crm"] });
   const set = (k: keyof typeof EMPTY) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => setForm((f) => ({ ...f, [k]: e.target.value }));
   const [tabs, setTabs] = useState<{ url: string; list: SheetTab[] } | null>(null);
@@ -162,9 +165,13 @@ function Integrations() {
                   </label>
                 </div>
                 <div className="grid grid-cols-3 gap-2 text-center">
-                  <div className="bg-muted/40 rounded-lg py-2"><p className="font-bold tabular-nums">{s.imported}</p><p className="text-[11px] text-muted-foreground">leads created</p></div>
-                  <div className="bg-muted/40 rounded-lg py-2">
-                    <p className="font-bold tabular-nums">{s.duplicates}</p><p className="text-[11px] text-muted-foreground">repeat enquiries</p>
+                  <button type="button" className="bg-muted/40 rounded-lg py-2 hover:bg-muted cursor-pointer" title="See these leads and who holds them" onClick={() => showLeads(s, "imported")}>
+                    <span className="block font-bold tabular-nums">{s.imported}</span><span className="block text-[11px] text-muted-foreground">leads created</span>
+                  </button>
+                  <div className="bg-muted/40 rounded-lg py-2 hover:bg-muted">
+                    <button type="button" className="block w-full cursor-pointer" title="See these enquiries and who holds them" onClick={() => showLeads(s, "duplicate")}>
+                      <span className="block font-bold tabular-nums">{s.duplicates}</span><span className="block text-[11px] text-muted-foreground">repeat enquiries</span>
+                    </button>
                     {s.duplicates > 0 && (
                       <button
                         type="button"
@@ -179,7 +186,9 @@ function Integrations() {
                       </button>
                     )}
                   </div>
-                  <div className="bg-muted/40 rounded-lg py-2"><p className={`font-bold tabular-nums ${s.errors ? "text-red-600" : ""}`}>{s.errors}</p><p className="text-[11px] text-muted-foreground">failed rows</p></div>
+                  <button type="button" className="bg-muted/40 rounded-lg py-2 hover:bg-muted cursor-pointer" title="See the failed rows" onClick={() => showLeads(s, "error")}>
+                    <span className={`block font-bold tabular-nums ${s.errors ? "text-red-600" : ""}`}>{s.errors}</span><span className="block text-[11px] text-muted-foreground">failed rows</span>
+                  </button>
                 </div>
                 <div className="rounded-lg border border-border/60 px-3 py-2 flex items-start gap-2 text-sm">
                   <Users className="size-4 mt-0.5 text-muted-foreground shrink-0" />
@@ -188,11 +197,11 @@ function Integrations() {
                     {s.team.length ? (
                       <div className="flex flex-wrap gap-1 mt-1">
                         {s.team.map((t) => (
-                          <span key={t.userId} className={`badge ${t.inRotation ? "badge-green" : "badge-gray"}`} title={t.inRotation ? "Online" : "Offline"}>{t.name}</span>
+                          <button key={t.userId} type="button" className={`badge cursor-pointer hover:underline ${t.inRotation ? "badge-green" : "badge-gray"}`} title={`${t.inRotation ? "Online" : "Offline"} — see ${t.name}'s leads from this source`} onClick={() => showLeads(s, "imported", t.userId)}>{t.name}</button>
                         ))}
                       </div>
                     ) : (
-                      <p className="text-sm">Every online BDM (round-robin)</p>
+                      <button type="button" className="text-sm cursor-pointer hover:underline text-left" title="See who holds this source's leads" onClick={() => showLeads(s, "imported")}>Every online BDM (round-robin)</button>
                     )}
                     {s.team.length > 0 && !s.team.some((t) => t.inRotation) && (
                       <p className="text-xs text-amber-600 mt-1">Nobody in this team is online — new leads wait until one of them presses Start.</p>
@@ -300,6 +309,8 @@ function Integrations() {
           </div>
         </>
       )}
+
+      <SourceLeads pick={leadsFor} onChange={setLeadsFor} />
 
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent className="max-w-[min(42rem,calc(100vw-2rem))] max-h-[90vh] overflow-y-auto">

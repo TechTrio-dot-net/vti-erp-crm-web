@@ -145,6 +145,42 @@ router.get('/sources', async (_req, res) => {
   }
 });
 
+/** The rows behind a source card's counts, each with the BDM who holds its lead now */
+router.get('/sources/:id/leads', async (req, res) => {
+  try {
+    const status = req.query.status === 'duplicate' || req.query.status === 'error' ? req.query.status : 'imported';
+    const rows = await db
+      .select({
+        id: leadImports.id,
+        raw: leadImports.raw,
+        error: leadImports.error,
+        receivedAt: leadImports.receivedAt,
+        leadId: leads.id,
+        leadName: leads.companyName,
+        phone: leads.phone,
+        stage: leads.stage,
+        statusLabel: leads.statusLabel,
+        firstContactAt: leads.firstContactAt,
+        ownerId: users.id,
+        ownerName: users.name,
+      })
+      .from(leadImports)
+      .leftJoin(leads, eq(leads.id, leadImports.leadId))
+      .leftJoin(users, eq(users.id, leads.assignedTo))
+      .where(and(eq(leadImports.sourceId, req.params.id as string), eq(leadImports.status, status)))
+      .orderBy(desc(leadImports.receivedAt));
+    res.json({
+      // A row without a lead (it failed, or the lead was deleted) is named from the sheet
+      rows: rows.map(({ raw, leadName, phone, ...r }) => {
+        const mapped = mapLeadFields(raw);
+        return { ...r, name: leadName || mapped.name || mapped.phone || 'No name', phone: phone || mapped.phone || null };
+      }),
+    });
+  } catch (err) {
+    sendError(res, err, 'Failed to fetch the leads of this source');
+  }
+});
+
 /** The tabs of a sheet, to tick the ones leads should come from */
 router.post('/sources/tabs', async (req, res) => {
   try {
