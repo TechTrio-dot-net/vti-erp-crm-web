@@ -82,6 +82,8 @@ export interface TeamData {
   to: string;
   rows: TeamRow[];
   canManage: boolean;
+  /** Employees the viewer may assign Present or leave to */
+  assignable: string[];
   statuses: string[];
   summary: { present: number; absent: number; leave: number; notCheckedIn: number; late: number; missingPunches: number; discrepancies: number; unpaidDays: number; lateDeductionDays: number; lateDeductionsPending: number };
 }

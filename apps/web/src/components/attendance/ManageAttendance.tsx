@@ -3,7 +3,7 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { AlarmClock, AlertTriangle, ArrowLeft, ChevronLeft, ChevronRight, CalendarCheck, CalendarMinus, CalendarOff, CalendarX, Plane, Plus, Save, Undo2, UserMinus } from "lucide-react";
+import { AlarmClock, AlertTriangle, ArrowLeft, ChevronLeft, ChevronRight, CalendarCheck, CalendarMinus, CalendarPlus, CalendarOff, CalendarX, Plane, Plus, Save, Undo2, UserMinus } from "lucide-react";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { api } from "@/lib/api";
@@ -17,6 +17,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { ChangeHistoryButton } from "./ChangeHistory";
 import { DayBadges } from "./MyAttendance";
 import { AttendanceDownload, type DownloadOption } from "./AttendanceDownload";
+import { AssignDaysDialog } from "./AssignDaysDialog";
 
 type Options = { departments: Array<{ id: string; name: string }>; designations: Array<{ id: string; name: string }>; employees: Array<{ id: string; name: string }> };
 type Draft = { checkIn: string; checkOut: string; breakMinutes: string; status: string; note: string; reason: string };
@@ -138,6 +139,8 @@ export function ManageAttendance({ initialFilters, onReviewLate, employeeId }: {
   const [drafts, setDrafts] = useState<Record<string, Draft>>({});
   const [confirm, setConfirm] = useState<TeamRow[] | null>(null);
   const [adding, setAdding] = useState(false);
+  // The employee whose assignment calendar is open
+  const [assigning, setAssigning] = useState<string | null>(null);
   // The filters to return to after opening one employee's days
   const [back, setBack] = useState<Filters | null>(null);
   const listRef = useRef<HTMLElement>(null);
@@ -169,6 +172,7 @@ export function ManageAttendance({ initialFilters, onReviewLate, employeeId }: {
   }, [data]);
   const canManage = !!data?.canManage;
   const rows = useMemo(() => data?.rows ?? [], [data]);
+  const assignable = useMemo(() => new Set(data?.assignable ?? []), [data]);
   // The name search narrows the list on screen (the cards and downloads keep the other filters)
   const shown = useMemo(() => {
     const term = filters.q.trim().toLowerCase();
@@ -194,6 +198,8 @@ export function ManageAttendance({ initialFilters, onReviewLate, employeeId }: {
     }
     router.push(`/attendance/employee/${r.userId}?${new URLSearchParams(range)}`);
   };
+  // A name opens the calendar to assign days, for those the viewer may assign to; otherwise their record
+  const clickName = (r: Pick<TeamRow, "userId">) => (assignable.has(r.userId) ? setAssigning(r.userId) : openEmployee(r));
   const goBack = () => {
     if (back) setFilters(back);
     else set({ userId: "" });
@@ -206,7 +212,7 @@ export function ManageAttendance({ initialFilters, onReviewLate, employeeId }: {
       // One employee's days: each line is a date
       <p className="font-semibold">{WEEKDAY[new Date(`${r.date}T00:00:00Z`).getUTCDay()]}, {fmtDay(r.date)}</p>
     ) : (
-      <button type="button" className="font-semibold text-left hover:underline underline-offset-2" onClick={() => openEmployee(r)} title={`Open ${r.name}'s attendance by date`}>
+      <button type="button" className="font-semibold text-left hover:underline underline-offset-2" onClick={() => clickName(r)} title={assignable.has(r.userId) ? `Assign attendance or leave to ${r.name}` : `Open ${r.name}'s attendance by date`}>
         {r.name}
       </button>
     );
@@ -374,6 +380,7 @@ export function ManageAttendance({ initialFilters, onReviewLate, employeeId }: {
               ]}
             />
           )}
+          {detail && assignable.has(employeeId) && <Button onClick={() => setAssigning(employeeId)}><CalendarPlus />Assign days</Button>}
           {canManage && <Button variant="outline" onClick={() => setAdding(true)}><Plus />Add entry</Button>}
         </div>
       </FilterBar>
@@ -425,7 +432,7 @@ export function ManageAttendance({ initialFilters, onReviewLate, employeeId }: {
                   {rows[0].lateDeductionDays ? ` · ${daysText(rows[0].lateDeductionDays)} due for late arrivals${rows[0].lateDeductionPending ? ", to review" : ""}` : ""}
                 </span>
               )}
-              {perEmployee && <span className="text-xs text-muted-foreground">Click an employee to see and update each date.</span>}
+              {perEmployee && <span className="text-xs text-muted-foreground">{assignable.size ? "Click a name to assign Present or leave; click the rest of the row to see each date." : "Click an employee to see and update each date."}</span>}
               {canManage && !perEmployee && <span className="text-xs text-muted-foreground">Type the biometric machine&apos;s times; working hours update as you type.</span>}
               {canManage && dirty.length > 0 && (
                 <div className="ml-auto flex items-center gap-2">
@@ -435,7 +442,7 @@ export function ManageAttendance({ initialFilters, onReviewLate, employeeId }: {
               )}
             </div>
             {shown.length === 0 ? <p className="py-10 text-center text-sm text-muted-foreground">{detail ? "No attendance in this period" : "No employees match"}</p> : perEmployee ? (
-              <EmployeeSummary rows={shown} onOpen={openEmployee} />
+              <EmployeeSummary rows={shown} onOpen={openEmployee} onName={clickName} />
             ) : (
               <>
                 <div className="hidden xl:block">
@@ -565,6 +572,14 @@ export function ManageAttendance({ initialFilters, onReviewLate, employeeId }: {
         </DialogContent>
       </Dialog>
 
+      {assigning && (
+        <AssignDaysDialog
+          userId={assigning}
+          initialMonth={filters.to.slice(0, 7)}
+          onClose={() => setAssigning(null)}
+          onViewRecord={detail ? undefined : () => openEmployee({ userId: assigning })}
+        />
+      )}
       {canManage && <AddEntryDialog open={adding} onClose={() => setAdding(false)} employees={options.data?.employees ?? []} />}
     </div>
   );
@@ -676,7 +691,7 @@ type EmployeeTotals = {
 };
 
 /** A range of days, one line per employee: their totals, and their name opens their days to update */
-function EmployeeSummary({ rows, onOpen }: { rows: TeamRow[]; onOpen: (r: Pick<TeamRow, "userId">) => void }) {
+function EmployeeSummary({ rows, onOpen, onName }: { rows: TeamRow[]; onOpen: (r: Pick<TeamRow, "userId">) => void; onName: (r: Pick<TeamRow, "userId">) => void }) {
   const list = useMemo(() => {
     const by = new Map<string, EmployeeTotals & { months: Map<string, number>; pending: Map<string, number> }>();
     for (const r of rows) {
@@ -724,7 +739,7 @@ function EmployeeSummary({ rows, onOpen }: { rows: TeamRow[]; onOpen: (r: Pick<T
             {list.map((t) => (
               <tr key={t.userId} className="cursor-pointer hover:bg-muted/40" onClick={() => onOpen(t)}>
                 <td className="px-4 py-2.5">
-                  <button type="button" className="font-semibold text-left hover:underline underline-offset-2" onClick={(e) => { e.stopPropagation(); onOpen(t); }}>{t.name}</button>
+                  <button type="button" className="font-semibold text-left hover:underline underline-offset-2" onClick={(e) => { e.stopPropagation(); onName(t); }}>{t.name}</button>
                   <p className="text-xs text-muted-foreground">{t.designation}</p>
                 </td>
                 <td className="px-2 py-2.5 hidden xl:table-cell">{t.department ?? "—"}</td>
@@ -748,9 +763,12 @@ function EmployeeSummary({ rows, onOpen }: { rows: TeamRow[]; onOpen: (r: Pick<T
       <ul className="lg:hidden divide-y divide-border/50">
         {list.map((t) => (
           <li key={t.userId}>
-            <button type="button" className="w-full px-4 py-3 text-left flex items-center gap-3 hover:bg-muted/40" onClick={() => onOpen(t)}>
+            <div className="px-4 pt-3">
+              <button type="button" className="font-semibold text-left hover:underline underline-offset-2" onClick={() => onName(t)}>{t.name}</button>
+            </div>
+            <button type="button" className="w-full px-4 pb-3 pt-1 text-left flex items-center gap-3 hover:bg-muted/40" onClick={() => onOpen(t)}>
               <div className="min-w-0 flex-1 space-y-1">
-                <p className="font-semibold">{t.name} <span className="font-normal text-xs text-muted-foreground">· {t.designation}</span></p>
+                <p><span className="font-normal text-xs text-muted-foreground">{t.designation}</span></p>
                 <p className="text-xs text-muted-foreground tabular-nums">
                   Present {t.present} · Absent {t.absent} · Leave {t.leave} · Late {t.late}
                   {t.lateDeduction ? ` · ${daysText(t.lateDeduction)} for late arrivals${t.latePending ? " (to review)" : ""}` : ""}{t.missing ? ` · ${t.missing} missing` : ""} · {t.netMinutes ? hoursText(t.netMinutes) : "0h"}

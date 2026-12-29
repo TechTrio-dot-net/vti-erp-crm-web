@@ -822,6 +822,82 @@ export async function keepLeave(access: LeaveAccess, id: string, remarksInput: u
   return result;
 }
 
+// ─── Assigned by an approver ──────────────────────────────────────────────────────────────────────────────────────
+
+/**
+ * Leave an approver gives an employee without an application from them: recorded already approved, with the balance
+ * and attendance updated as an approval does. Days next to each other (weekly offs and holidays don't break a run)
+ * share one application; a half day is one application per date. The caller holds the employee's leave lock and has
+ * left out days that can't take leave. Returns the new application ids.
+ */
+export async function recordAssignedLeave(
+  tx: Tx,
+  input: {
+    actorId: string;
+    userId: string;
+    profile: LeaveProfile;
+    type: typeof leaveTypes.$inferSelect;
+    halfDaySession: HalfDaySession | null;
+    /** Sorted working dates */
+    dates: string[];
+    offDates: Set<string>;
+    reason: string;
+    remarks: string;
+  }
+): Promise<string[]> {
+  const half = !!input.halfDaySession;
+  const weight = half ? 0.5 : 1;
+  for (const [year, needed] of byYear(input.dates.map((date) => ({ date, weight })))) {
+    const b = (await balancesFor(input.userId, year, tx)).find((x) => x.leaveTypeId === input.type.id);
+    if (b?.tracked && b.available! < needed) {
+      throw new HttpError(409, `Not enough ${input.type.name} balance for ${year}: ${b.available} day${b.available === 1 ? '' : 's'} left, ${needed} chosen. Choose another leave type.`);
+    }
+  }
+
+  const runs: string[][] = [];
+  for (const date of input.dates) {
+    const run = runs[runs.length - 1];
+    let next = run && addDays(run[run.length - 1], 1);
+    while (next && next < date && input.offDates.has(next)) next = addDays(next, 1);
+    if (!half && next === date) run.push(date);
+    else runs.push([date]);
+  }
+
+  const ids: string[] = [];
+  for (const run of runs) {
+    const leaveDays = run.map((date) => ({ date, weight }));
+    const now = new Date();
+    const [app] = await tx
+      .insert(leaveApplications)
+      .values({
+        userId: input.userId,
+        departmentId: input.profile.departmentId,
+        departmentName: input.profile.department,
+        designationName: input.profile.designation,
+        leaveTypeId: input.type.id,
+        isPaid: input.type.isPaid,
+        durationType: half ? 'HALF_DAY' : run.length > 1 ? 'MULTI_DAY' : 'FULL_DAY',
+        halfDaySession: input.halfDaySession,
+        fromDate: run[0],
+        toDate: run[run.length - 1],
+        totalDays: round1(run.length * weight),
+        leaveDays,
+        reason: input.reason,
+        status: 'APPROVED',
+        decidedBy: input.actorId,
+        decidedAt: now,
+        decisionRemarks: input.remarks,
+      })
+      .returning();
+    await adjustUsed(tx, input.userId, input.type.id, leaveDays, 1);
+    const skipped = await markAttendance(tx, app, input.type.name, input.actorId);
+    if (skipped.length) await tx.update(leaveApplications).set({ attendanceSkipped: skipped }).where(eq(leaveApplications.id, app.id));
+    await tx.insert(leaveEvents).values({ applicationId: app.id, action: 'APPROVED', toStatus: 'APPROVED', actorId: input.actorId, remarks: input.remarks, metadata: { assigned: true } });
+    ids.push(app.id);
+  }
+  return ids;
+}
+
 // ─── Reading ──────────────────────────────────────────────────────────────────────────────────────────────────────
 
 const decider = alias(users, 'decider');

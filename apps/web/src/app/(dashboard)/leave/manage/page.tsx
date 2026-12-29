@@ -16,6 +16,7 @@ import { LeaveActionDialog, type LeaveAction } from "@/components/leave/LeaveAct
 import { LeaveActionButtons, LeaveApplicationDialog, LeaveStatusBadge } from "@/components/leave/LeaveApplicationDialog";
 import { LeaveHistory } from "@/components/leave/LeaveHistory";
 import { UnpaidLeaveReport } from "@/components/leave/UnpaidLeaveReport";
+import { AssignLeaveList } from "@/components/leave/AssignLeaveList";
 
 type Overview = {
   today: string; month: string; monthStart: string; monthEnd: string;
@@ -145,7 +146,7 @@ export default function LeaveManagementPage() {
 
   return (
     <div className="page space-y-6">
-      <PageHeader title="Leave Management" subtitle="Approve or reject leave, and see who is away. One approver's decision is final.">
+      <PageHeader title="Leave Management" subtitle="Assign leave and attendance, approve or reject requests, and see who is away.">
         {me.can("leave.settings") && <Button asChild variant="outline"><Link href="/leave/settings"><Settings2 className="size-4" />Leave Settings</Link></Button>}
       </PageHeader>
 
@@ -189,8 +190,9 @@ export default function LeaveManagementPage() {
         </div>
       )}
 
-      <Tabs defaultValue="requests" className="space-y-4">
+      <Tabs defaultValue={openId || filters.status ? "requests" : "employees"} className="space-y-4">
         <TabsList className="flex-wrap h-auto">
+          <TabsTrigger value="employees">Employees</TabsTrigger>
           <TabsTrigger value="requests">Requests{pending.length ? ` (${pending.length})` : ""}</TabsTrigger>
           <TabsTrigger value="today">On leave today</TabsTrigger>
           <TabsTrigger value="upcoming">Upcoming</TabsTrigger>
@@ -198,6 +200,10 @@ export default function LeaveManagementPage() {
           <TabsTrigger value="departments">Departments</TabsTrigger>
           <TabsTrigger value="unpaid">Unpaid leave</TabsTrigger>
         </TabsList>
+
+        <TabsContent value="employees">
+          <AssignLeaveList />
+        </TabsContent>
 
         <TabsContent value="requests">
           {list.isError ? <ErrorState message={(list.error as Error).message} /> : list.isLoading ? <LoadingBlock rows={5} /> : (

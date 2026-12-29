@@ -519,12 +519,12 @@ export async function offDays(from: string, to: string): Promise<Map<string, 'WE
 
 // ─── Change log ──────────────────────────────────────────────────────────────────────────────────────────────────
 
-const snapshot = (row: Pick<Row, 'checkInAt' | 'checkOutAt' | 'breakMinutes' | 'status' | 'note'> | null): AttendanceSnapshot | null =>
+export const snapshot = (row: Pick<Row, 'checkInAt' | 'checkOutAt' | 'breakMinutes' | 'status' | 'note'> | null): AttendanceSnapshot | null =>
   row
     ? { checkInAt: row.checkInAt?.toISOString() ?? null, checkOutAt: row.checkOutAt?.toISOString() ?? null, breakMinutes: row.breakMinutes, status: row.status, note: row.note }
     : null;
 
-async function logChange(
+export async function logChange(
   tx: Tx,
   entry: { attendanceId: string; userId: string; date: string; changedBy: string; action: AttendanceChangeAction; source: AttendanceSource | null; reason: string | null; before: AttendanceSnapshot | null; after: AttendanceSnapshot | null }
 ) {

@@ -6,7 +6,8 @@ import { authMiddleware, type AuthRequest } from '../lib/auth';
 import { HttpError, isUuid, sendError } from '../lib/http';
 import { addDays, isDateString, todayLocal } from '../lib/crm';
 import { COORDINATOR_ROLES, PRODUCTION_ROLE_LABELS } from '../../lib/production';
-import { unpaidLeave } from '../services/leave';
+import { leaveAccess, unpaidLeave } from '../services/leave';
+import { assignCalendar, assignDays, assignablePeople, assignableUserIds, type Assigner } from '../services/assignDays';
 import { csv } from '../services/businessReport/xlsx';
 import { logActivity } from '../erp/activity';
 import {
@@ -267,7 +268,9 @@ router.get(
         return n;
       })(),
     };
-    res.json({ from, to, rows: out, summary, canManage: access.manage, statuses: STATUSES });
+    // Whose name opens the assignment calendar
+    const assignable = await assignableUserIds(await assigner(req));
+    res.json({ from, to, rows: out, summary, canManage: access.manage, assignable, statuses: STATUSES });
   })
 );
 
@@ -540,6 +543,26 @@ router.get(
     res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
     res.setHeader('Cache-Control', 'no-store');
     res.send(body);
+  })
+);
+
+// ─── Assigning days (services/assignDays.ts) ─────────────────────────────────────────────────────────────────────
+
+const assigner = async (req: Req): Promise<Assigner> => ({ ...(await leaveAccess(req.user!)), manage: req.access.manage });
+
+/** Everyone the viewer assigns days to, for Leave Management */
+router.get('/assign/people', handle('Failed to load the employees', async (req, res) => res.json(await assignablePeople(await assigner(req)))));
+
+/** One employee's month for the calendar (?userId=&month=YYYY-MM), with their leave balances */
+router.get('/assign', handle('Failed to load the calendar', async (req, res) => res.json(await assignCalendar(await assigner(req), req.query.userId, req.query.month))));
+
+/** Marks the chosen days: { userId, dates, mark: PRESENT | ABSENT | HALF_DAY | LEAVE | WEEKLY_OFF | HOLIDAY, leaveTypeId?, halfDaySession?, reason? } */
+router.post(
+  '/assign',
+  handle('Failed to assign the days', async (req, res) => {
+    const out = await assignDays(await assigner(req), req.body ?? {});
+    if (out.saved) await logActivity(req, 'updated', `Assigned ${out.saved} day(s) as ${req.body.mark} to ${out.name}`, null, { userId: req.body.userId, mark: req.body.mark, dates: req.body.dates });
+    res.json(out);
   })
 );
 
