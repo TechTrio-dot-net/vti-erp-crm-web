@@ -1,5 +1,8 @@
 package `in`.voicetunesindia.os
 
+import android.os.Build
+import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -90,16 +93,17 @@ object AfterCall {
             ?: call.contactName?.takeIf { it.isNotBlank() }
             ?: call.phone
         val pi = PendingIntent.getActivity(context, notificationId, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        val builder = Notification.Builder(context, CHANNEL)
+        val builder = NotificationCompat.Builder(context, CHANNEL)
             .setSmallIcon(android.R.drawable.stat_sys_phone_call)
             .setContentTitle("Log call with $who")
             .setContentText("${describe(call)} — add what happened and the next follow-up")
-            .setCategory(Notification.CATEGORY_REMINDER)
+            .setCategory(NotificationCompat.CATEGORY_REMINDER)
             .setAutoCancel(true)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setContentIntent(pi)
-            .addAction(Notification.Action.Builder(null, "Log call", pi).build())
+            .addAction(0, "Log call", pi)
         if (fullScreen) builder.setFullScreenIntent(pi, true)
-        context.getSystemService(NotificationManager::class.java).notify(notificationId, builder.build())
+        ContextCompat.getSystemService(context, NotificationManager::class.java)!!.notify(notificationId, builder.build())
     }
 
     /**
@@ -108,9 +112,14 @@ object AfterCall {
      * overlay is shown for a moment around the launch.
      */
     private fun openOverOtherApps(context: Context, intent: Intent) {
+        // Before Android 6 any app may open its screen over others
+        if (Build.VERSION.SDK_INT < 23) {
+            context.startActivity(Intent(intent).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            return
+        }
         if (!Settings.canDrawOverlays(context)) return
         Handler(Looper.getMainLooper()).post {
-            val wm = context.getSystemService(WindowManager::class.java)
+            val wm = ContextCompat.getSystemService(context, WindowManager::class.java)!!
             val marker = View(context)
             val params = WindowManager.LayoutParams(
                 1, 1,
@@ -134,15 +143,15 @@ object AfterCall {
         val name = lead.optString("name").takeIf { it.isNotBlank() && it != "null" } ?: call.phone
         val dial = Intent(Intent.ACTION_DIAL, Uri.fromParts("tel", call.phone.filter { it.isDigit() || it == '+' }, null))
         val pi = PendingIntent.getActivity(context, notificationId(call), dial, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        val notification = Notification.Builder(context, CHANNEL_MISSED)
+        val notification = NotificationCompat.Builder(context, CHANNEL_MISSED)
             .setSmallIcon(android.R.drawable.stat_notify_missed_call)
             .setContentTitle("Missed call from $name")
             .setContentText("Your lead · ${lead.optString("stageLabel")} — tap to call back")
             .setAutoCancel(true)
             .setContentIntent(pi)
-            .addAction(Notification.Action.Builder(null, "Call back", pi).build())
+            .addAction(0, "Call back", pi)
             .build()
-        context.getSystemService(NotificationManager::class.java).notify(notificationId(call), notification)
+        ContextCompat.getSystemService(context, NotificationManager::class.java)!!.notify(notificationId(call), notification)
     }
 
     fun notificationId(call: PhoneCall): Int = 10_000 + ((call.startedAt / 1000) % 1_000_000).toInt()
@@ -158,7 +167,8 @@ object AfterCall {
     }
 
     private fun createChannels(context: Context) {
-        val nm = context.getSystemService(NotificationManager::class.java)
+        if (Build.VERSION.SDK_INT < 26) return
+        val nm = ContextCompat.getSystemService(context, NotificationManager::class.java)!!
         nm.createNotificationChannel(NotificationChannel(CHANNEL, "After-call form", NotificationManager.IMPORTANCE_HIGH).apply {
             description = "Opens the form to log a call's outcome and next follow-up in the CRM"
         })

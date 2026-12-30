@@ -22,10 +22,10 @@ android {
 
     defaultConfig {
         applicationId = "in.voicetunesindia.os"
-        minSdk = 26
+        minSdk = 19 // Android 4.4
         targetSdk = 35
-        versionCode = 16
-        versionName = "1.6.6"
+        versionCode = 17
+        versionName = "1.7.0"
         // The CRM address pre-filled on the sign-in screen: ./gradlew assembleRelease -PcrmUrl=https://your-crm.vercel.app
         buildConfigField("String", "DEFAULT_SERVER_URL", "\"${(project.findProperty("crmUrl") as String?) ?: ""}\"")
     }
@@ -37,8 +37,8 @@ android {
                 storePassword = keystoreProperties.getProperty("storePassword")
                 keyAlias = keystoreProperties.getProperty("keyAlias")
                 keyPassword = keystoreProperties.getProperty("keyPassword")
-                // v2 and v3 cover Android 7 and up; v1 is not needed above minSdk 24
-                enableV1Signing = false
+                // v1 is what Android 4.4 to 6 check; v2 and v3 cover Android 7 and up
+                enableV1Signing = true
                 enableV2Signing = true
                 enableV3Signing = true
             }
@@ -66,5 +66,9 @@ kotlin {
 }
 
 dependencies {
+    // These versions still support Android 4.4; newer work-runtime and core releases need 5.0+
     implementation("androidx.work:work-runtime-ktx:2.9.1")
+    implementation("androidx.core:core-ktx:1.13.1")
+    // Modern TLS for Android 4.4: the CRM's host only accepts ciphers that 4.4 doesn't have itself
+    implementation("org.conscrypt:conscrypt-android:2.5.2")
 }

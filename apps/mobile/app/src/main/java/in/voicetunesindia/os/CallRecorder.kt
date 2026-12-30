@@ -1,5 +1,6 @@
 package `in`.voicetunesindia.os
 
+import androidx.core.content.ContextCompat
 import android.Manifest
 import android.content.ComponentName
 import android.content.Context
@@ -54,7 +55,7 @@ object CallRecorder {
     val isRecording: Boolean get() = recorder != null
 
     fun hasMicPermission(context: Context) =
-        context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
 
     /** Whether "Voice Tunes India call recorder" is on in Settings → Accessibility */
     fun accessibilityOn(context: Context): Boolean {

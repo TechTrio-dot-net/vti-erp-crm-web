@@ -6,12 +6,12 @@ import { dialRequests, mobileDevices, type DialRequestStatus } from '../db/schem
  * Website Call button → the user's phone.
  * The Android app keeps one long-poll request open (POLL_MS). Serverless instances share nothing in
  * memory, so both sides watch the dial_requests table: the poll checks for a new click every
- * CHECK_MS, the click waits for the phone's answer the same way. A click reaches the phone in ~1 second.
+ * CHECK_MS, the click waits for the phone's answer the same way. A click reaches the phone within ~3 seconds.
  */
 /** How long one poll is held open (the phone asks again straight away) — well under the function limit */
 export const POLL_MS = 25_000;
 /** How often a waiting request looks at the table */
-const CHECK_MS = 1_000;
+const CHECK_MS = 3_000;
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 /** A phone that hasn't checked in for this long is treated as offline */

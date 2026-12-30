@@ -4,6 +4,7 @@ import cookieParser from 'cookie-parser';
 import compression from 'compression';
 import { setupModules } from './modules/index';
 import { siteUrl } from './lib/publicUrl';
+import { isOfficeOpen, OFFICE_CLOSED_MESSAGE } from './lib/officeHours';
 
 // Timestamps computed in raw SQL arrive as "2026-09-13 10:22:47.361+00", which Safari's Date can't parse.
 // Emit every such value as ISO 8601 like the rest of the API.
@@ -53,6 +54,11 @@ export function createApp(): express.Express {
   app.use(cookieParser());
 
   app.get('/api/health', (_, res) => res.json({ status: 'ok', db: 'postgres', ts: Date.now() }));
+  // Outside office hours phones are turned away before auth, so their polls never wake the database
+  app.use('/api/calls/dialer/poll', (_req, res, next) => {
+    if (!isOfficeOpen()) return void res.status(503).json({ message: OFFICE_CLOSED_MESSAGE });
+    next();
+  });
   setupModules(app);
 
   return app;

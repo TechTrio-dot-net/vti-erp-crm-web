@@ -1,5 +1,6 @@
 package `in`.voicetunesindia.os
 
+import android.os.Build
 import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.Color
@@ -48,7 +49,7 @@ class Ui(private val context: Context) {
 
     /** Small grey heading above a group of cards */
     fun sectionTitle(value: String) = text(value.uppercase(), 12f, Palette.muted, bold = true).apply {
-        letterSpacing = 0.08f
+        if (Build.VERSION.SDK_INT >= 21) letterSpacing = 0.08f
     }.withMargins(top = 20, bottom = 8, start = 4)
 
     fun rounded(color: Int, radius: Int = 14, stroke: Int? = null) = GradientDrawable().apply {
@@ -58,7 +59,8 @@ class Ui(private val context: Context) {
     }
 
     private fun pressable(view: View, background: GradientDrawable) {
-        view.background = RippleDrawable(ColorStateList.valueOf(Color.parseColor("#22000000")), background, null)
+        // Ripples start with Android 5
+        view.background = if (Build.VERSION.SDK_INT >= 21) RippleDrawable(ColorStateList.valueOf(Color.parseColor("#22000000")), background, null) else background
         view.isClickable = true
         view.isFocusable = true
     }
@@ -76,7 +78,7 @@ class Ui(private val context: Context) {
         setTextColor(Color.BLACK)
         typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
         minHeight = dp(50)
-        stateListAnimator = null
+        if (Build.VERSION.SDK_INT >= 21) stateListAnimator = null
         pressable(this, rounded(Palette.yellow, 12))
         setOnClickListener { onClick(this) }
     }.withMargins(top = 14)
@@ -87,7 +89,7 @@ class Ui(private val context: Context) {
         textSize = 14f
         setTextColor(Palette.ink)
         minHeight = dp(46)
-        stateListAnimator = null
+        if (Build.VERSION.SDK_INT >= 21) stateListAnimator = null
         pressable(this, rounded(Palette.surface, 12, Palette.line))
         setOnClickListener { onClick(this) }
     }.withMargins(top = 10)
@@ -131,8 +133,10 @@ class Ui(private val context: Context) {
         val toggle = Switch(context).apply {
             isChecked = checked
             val states = arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf())
-            thumbTintList = ColorStateList(states, intArrayOf(Palette.ink, Color.WHITE))
-            trackTintList = ColorStateList(states, intArrayOf(Palette.yellow, Color.parseColor("#C9C4B8")))
+            if (Build.VERSION.SDK_INT >= 23) {
+                thumbTintList = ColorStateList(states, intArrayOf(Palette.ink, Color.WHITE))
+                trackTintList = ColorStateList(states, intArrayOf(Palette.yellow, Color.parseColor("#C9C4B8")))
+            }
             setOnCheckedChangeListener { _, value -> onChange(value) }
         }
         row.addView(labels)

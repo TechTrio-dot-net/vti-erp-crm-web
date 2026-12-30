@@ -1,7 +1,10 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { eq } from 'drizzle-orm';
 import { callLogs, employees, leads } from '../src/server/db/schema';
 import { PASSWORD, actingAsRole, api, db, resetDb, seedTestCatalog } from './harness';
+
+// The dialer is closed outside office hours; these tests must pass at any time (hours: officeHours.test.ts)
+vi.mock('../src/server/lib/officeHours', () => ({ isOfficeOpen: () => true, OFFICE_CLOSED_MESSAGE: '' }));
 
 /**
  * The Android call-sync app (apps/mobile), exercised with exactly the requests it sends

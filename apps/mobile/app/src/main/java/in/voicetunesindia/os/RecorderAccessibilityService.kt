@@ -1,5 +1,8 @@
 package `in`.voicetunesindia.os
 
+import androidx.core.app.ServiceCompat
+import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import android.accessibilityservice.AccessibilityService
 import android.app.Notification
 import android.app.NotificationChannel
@@ -47,7 +50,7 @@ object CallRecording {
     fun onCallConnected(context: Context) {
         if (!CallRecorder.ready(context)) return
         try {
-            context.startForegroundService(Intent(context, CallRecordingService::class.java).setAction(CallRecordingService.ACTION_START))
+            ContextCompat.startForegroundService(context, Intent(context, CallRecordingService::class.java).setAction(CallRecordingService.ACTION_START))
         } catch (e: Exception) {
             // Android 12+ may refuse a foreground service started from the background
             CallRecorder.start(RecorderAccessibilityService.instance ?: context.applicationContext)
@@ -82,18 +85,18 @@ class CallRecordingService : Service() {
     }
 
     override fun onDestroy() {
-        stopForeground(STOP_FOREGROUND_REMOVE)
+        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         super.onDestroy()
     }
 
     private fun notification(): Notification {
-        val nm = getSystemService(NotificationManager::class.java)
-        nm.createNotificationChannel(NotificationChannel(CHANNEL, "Call recording", NotificationManager.IMPORTANCE_LOW).apply {
+        val nm = ContextCompat.getSystemService(this, NotificationManager::class.java)!!
+        if (Build.VERSION.SDK_INT >= 26) nm.createNotificationChannel(NotificationChannel(CHANNEL, "Call recording", NotificationManager.IMPORTANCE_LOW).apply {
             description = "Shown while a call is being recorded for the CRM"
             setShowBadge(false)
         })
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
-        return Notification.Builder(this, CHANNEL)
+        return NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setContentTitle("Recording call")
             .setContentText("The recording goes to the CRM and is turned into text")

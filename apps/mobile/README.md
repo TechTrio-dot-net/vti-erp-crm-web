@@ -7,7 +7,7 @@ calls** is switched on (see below).
 
 - **Call button:** clicking Call on a lead in the CRM website makes this phone dial the lead. The app keeps one
   request open to the CRM (`POST /api/calls/dialer/poll`, shown as the "Ready for calls from the CRM" notification);
-  a click reaches the phone in about a second. No Firebase or other push service is needed.
+  a click reaches the phone within about 3 seconds. Calls from the website reach phones Monday to Saturday, 10:00 AM – 7:30 PM IST (Sunday off). No Firebase or other push service is needed.
 - **After-call form:** when a call ends the form slides up with the lead's name, stage, last follow-up and when it
   was due. Pick what happened (Connected, Call back, Not reachable, Interested, Not interested, Converted, Lost), add
   a note, and choose the next follow-up (quick picks or any date and time). Won deals ask for the value, lost ones
@@ -36,7 +36,19 @@ calls** is switched on (see below).
     restricted settings**.
   - Some phones still give apps silence during calls. The app notices (the recording is dropped and a warning shows)
     and tries a different microphone source on the next call.
-- Android 8.0+ only. iPhones don't allow apps to read call history — use the Exotel calling line for them.
+- Android 4.4 and newer (see the table below). iPhones don't allow apps to read call history — use the Exotel calling line for them.
+
+## Which phones can run it
+
+| Android version | API | Notes |
+|---|---|---|
+| 4.4 (KitKat) | 19 | Permissions are granted at install. |
+| 5.0 – 5.1 (Lollipop) | 21–22 | Permissions are granted at install. |
+| 6.0 – 7.1 | 23–25 | The app asks for each permission. |
+| 8.0 – 12 | 26–32 | |
+| 13 and newer | 33+ | Also asks for Notifications; call recorder may need "Allow restricted settings". |
+
+Below 4.4 it does not install. The phone also needs a SIM that can make calls.
 
 ## Build the APK
 

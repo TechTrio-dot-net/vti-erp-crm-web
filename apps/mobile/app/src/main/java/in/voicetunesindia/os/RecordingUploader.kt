@@ -1,5 +1,6 @@
 package `in`.voicetunesindia.os
 
+import androidx.core.content.ContextCompat
 import android.content.Context
 import android.net.ConnectivityManager
 import org.json.JSONArray
@@ -148,5 +149,5 @@ object RecordingUploader {
     }
 
     private fun isMetered(context: Context): Boolean =
-        context.getSystemService(ConnectivityManager::class.java)?.isActiveNetworkMetered ?: true
+        ContextCompat.getSystemService(context, ConnectivityManager::class.java)?.isActiveNetworkMetered ?: true
 }

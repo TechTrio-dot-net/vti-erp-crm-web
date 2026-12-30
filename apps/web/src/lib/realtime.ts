@@ -16,8 +16,7 @@ const SIGNAL_QUERIES: Record<string, string[][]> = {
   attendance: [["attendance"], ["notifications"]],
 };
 
-const VISIBLE_MS = 8_000;
-const HIDDEN_MS = 30_000;
+const VISIBLE_MS = 20_000;
 
 /**
  * Live updates for the signed-in user. The server is serverless (no sockets), so this polls
@@ -40,7 +39,7 @@ export function useRealtime(enabled: boolean, onNotification: (n: LiveNotificati
 
     const schedule = () => {
       clearTimeout(timer);
-      if (!stopped) timer = setTimeout(poll, document.visibilityState === "visible" ? VISIBLE_MS : HIDDEN_MS);
+      if (!stopped && document.visibilityState === "visible") timer = setTimeout(poll, VISIBLE_MS);
     };
 
     async function poll() {

@@ -1,5 +1,6 @@
 package `in`.voicetunesindia.os
 
+import androidx.core.content.ContextCompat
 import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Context
@@ -17,7 +18,7 @@ object CallSync {
     private const val BATCH = 500
 
     fun hasPermission(context: Context) =
-        context.checkSelfPermission(Manifest.permission.READ_CALL_LOG) == PackageManager.PERMISSION_GRANTED
+        ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CALL_LOG) == PackageManager.PERMISSION_GRANTED
 
     @SuppressLint("HardwareIds")
     fun deviceId(context: Context) =

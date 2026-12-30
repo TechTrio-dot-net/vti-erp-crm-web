@@ -1,5 +1,7 @@
 package `in`.voicetunesindia.os
 
+import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
@@ -70,7 +72,8 @@ class DialerService : Service() {
                 running = false
                 context.stopService(Intent(context, DialerService::class.java))
             } catch (e: Exception) {
-                setStatus(context, "Reconnecting to the CRM…")
+                // 503 carries the CRM's reason, e.g. its office hours
+                setStatus(context, if (e is ApiException && e.status == 503) e.message!! else "Reconnecting to the CRM…")
                 try { Thread.sleep(backoffMs) } catch (_: InterruptedException) { }
                 backoffMs = (backoffMs * 2).coerceAtMost(60_000L)
             }
@@ -83,10 +86,12 @@ class DialerService : Service() {
         val name = request.optString("name").takeIf { it.isNotBlank() && it != "null" }
         val result = try {
             val number = phone.filter { it.isDigit() || it == '+' }
-            if (context.checkSelfPermission(Manifest.permission.CALL_PHONE) != PackageManager.PERMISSION_GRANTED) {
+            if (ContextCompat.checkSelfPermission(context, Manifest.permission.CALL_PHONE) != PackageManager.PERMISSION_GRANTED) {
                 throw SecurityException("Phone permission is off in the app")
             }
-            context.getSystemService(TelecomManager::class.java).placeCall(Uri.fromParts("tel", number, null), Bundle())
+            val uri = Uri.fromParts("tel", number, null)
+            if (Build.VERSION.SDK_INT >= 23) ContextCompat.getSystemService(context, TelecomManager::class.java)!!.placeCall(uri, Bundle())
+            else context.startActivity(Intent(Intent.ACTION_CALL, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             JSONObject().put("status", "dialing")
         } catch (e: Exception) {
             // Couldn't dial on its own (e.g. permission removed): leave a one-tap notification instead
@@ -100,11 +105,11 @@ class DialerService : Service() {
         val prefs = Prefs(context)
         if (prefs.dialerStatus == status) return
         prefs.dialerStatus = status
-        if (running) context.getSystemService(NotificationManager::class.java).notify(STATUS_ID, statusNotification(status))
+        if (running) ContextCompat.getSystemService(context, NotificationManager::class.java)!!.notify(STATUS_ID, statusNotification(status))
     }
 
     private fun statusNotification(text: String): Notification =
-        Notification.Builder(this, CHANNEL_STATUS)
+        NotificationCompat.Builder(this, CHANNEL_STATUS)
             .setSmallIcon(android.R.drawable.stat_sys_phone_call)
             .setContentTitle("Voice Tunes India")
             .setContentText(text)
@@ -126,13 +131,13 @@ class DialerService : Service() {
         fun isOnline(context: Context) = running && worker?.isAlive == true && Prefs(context).dialerStatus == READY
 
         fun canDial(context: Context) =
-            context.checkSelfPermission(Manifest.permission.CALL_PHONE) == PackageManager.PERMISSION_GRANTED
+            ContextCompat.checkSelfPermission(context, Manifest.permission.CALL_PHONE) == PackageManager.PERMISSION_GRANTED
 
         /** Safe to call any time; Android may refuse to start it from the background, in which case opening the app starts it */
         fun start(context: Context) {
             if (!Prefs(context).isSignedIn || !canDial(context)) return
             try {
-                context.startForegroundService(Intent(context, DialerService::class.java))
+                ContextCompat.startForegroundService(context, Intent(context, DialerService::class.java))
             } catch (e: Exception) {
                 Prefs(context).dialerStatus = "Open the app to reconnect the Call button"
             }
@@ -144,7 +149,8 @@ class DialerService : Service() {
         }
 
         private fun createChannels(context: Context) {
-            val nm = context.getSystemService(NotificationManager::class.java)
+            if (Build.VERSION.SDK_INT < 26) return
+            val nm = ContextCompat.getSystemService(context, NotificationManager::class.java)!!
             nm.createNotificationChannel(NotificationChannel(CHANNEL_STATUS, "Call button connection", NotificationManager.IMPORTANCE_MIN).apply {
                 description = "Keeps the CRM Call button connected to this phone"
                 setShowBadge(false)
@@ -155,14 +161,15 @@ class DialerService : Service() {
         private fun showTapToCall(context: Context, phone: String, name: String?) {
             createChannels(context)
             val intent = Intent(Intent.ACTION_DIAL, Uri.fromParts("tel", phone.filter { it.isDigit() || it == '+' }, null))
-            val notification = Notification.Builder(context, CHANNEL_CALL)
+            val notification = NotificationCompat.Builder(context, CHANNEL_CALL)
                 .setSmallIcon(android.R.drawable.stat_sys_phone_call)
                 .setContentTitle("Tap to call ${name ?: phone}")
                 .setContentText(phone)
                 .setAutoCancel(true)
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
                 .setContentIntent(PendingIntent.getActivity(context, phone.hashCode(), intent, PendingIntent.FLAG_IMMUTABLE))
                 .build()
-            context.getSystemService(NotificationManager::class.java).notify(phone.hashCode(), notification)
+            ContextCompat.getSystemService(context, NotificationManager::class.java)!!.notify(phone.hashCode(), notification)
         }
     }
 }

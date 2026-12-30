@@ -1,5 +1,7 @@
 package `in`.voicetunesindia.os
 
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
 import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
@@ -30,7 +32,6 @@ import org.json.JSONObject
 import java.net.URLEncoder
 import java.text.DateFormat
 import java.text.SimpleDateFormat
-import java.time.Instant
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
@@ -267,7 +268,7 @@ class MainActivity : Activity() {
     private fun renderToday() = with(ui) {
         val card = card(Palette.ink, null)
         val (calls, connected, talkSec) = CallSync.todayStats(prefs)
-        card.addView(text("TODAY'S CALLS", 12f, Palette.yellow, bold = true).apply { letterSpacing = 0.1f })
+        card.addView(text("TODAY'S CALLS", 12f, Palette.yellow, bold = true).apply { if (Build.VERSION.SDK_INT >= 21) letterSpacing = 0.1f })
         card.addView(statRow(listOf(calls.toString() to "Calls", connected.toString() to "Connected", CallSync.formatDuration(talkSec) to "Talk time"), Color.WHITE).withMargins(top = 8))
 
         val synced = when {
@@ -640,7 +641,7 @@ class MainActivity : Activity() {
             "Business type" to lead.str("businessType"),
         ).forEach { (label, value) ->
             if (value != null) {
-                content.addView(text(label.uppercase(), 11f, Palette.muted, bold = true).apply { letterSpacing = 0.06f }.withMargins(top = 12))
+                content.addView(text(label.uppercase(), 11f, Palette.muted, bold = true).apply { if (Build.VERSION.SDK_INT >= 21) letterSpacing = 0.06f }.withMargins(top = 12))
                 content.addView(text(value, 15f).withMargins(top = 2))
             }
         }
@@ -698,7 +699,8 @@ class MainActivity : Activity() {
         if (number.isEmpty()) return toast("This lead has no mobile number")
         val uri = Uri.fromParts("tel", number, null)
         try {
-            if (DialerService.canDial(this)) getSystemService(TelecomManager::class.java).placeCall(uri, Bundle())
+            if (DialerService.canDial(this) && Build.VERSION.SDK_INT >= 23) ContextCompat.getSystemService(this, TelecomManager::class.java)!!.placeCall(uri, Bundle())
+            else if (DialerService.canDial(this)) startActivity(Intent(Intent.ACTION_CALL, uri))
             else startActivity(Intent(Intent.ACTION_DIAL, uri))
         } catch (e: Exception) {
             startActivity(Intent(Intent.ACTION_DIAL, uri))
@@ -738,9 +740,9 @@ class MainActivity : Activity() {
         )
         if (Build.VERSION.SDK_INT >= 33) {
             steps += Step("Notifications", "Shows the after-call reminder and the “Ready for calls” status.",
-                checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED, "Allow", { requestNeededPermissions() })
+                ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED, "Allow", { requestNeededPermissions() })
         }
-        if (prefs.afterCallMode != "off") {
+        if (prefs.afterCallMode != "off" && Build.VERSION.SDK_INT >= 23) {
             steps += Step("Pop-up after calls", "Lets the after-call form open by itself when a call ends.",
                 Settings.canDrawOverlays(this), "Open", {
                     startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
@@ -748,7 +750,7 @@ class MainActivity : Activity() {
         }
         if (prefs.recordCalls) {
             steps += Step("Microphone", "Needed to record calls.",
-                CallRecorder.hasMicPermission(this), "Allow", { requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQUEST_RECORDINGS) })
+                CallRecorder.hasMicPermission(this), "Allow", { ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.RECORD_AUDIO), REQUEST_RECORDINGS) })
             steps += Step("Call recorder switch", "Android only lets an app use the microphone during a call through Accessibility. It reads nothing on your screen.",
                 CallRecorder.accessibilityOn(this), "Open", { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) },
                 help = "Settings → Accessibility → Installed apps → Voice Tunes India call recorder → On." +
@@ -760,7 +762,9 @@ class MainActivity : Activity() {
                 prefs.autostartOpened, "Open", { openAutostartSettings() },
                 help = "Find Voice Tunes India in the list and switch it on.")
         }
-        val pm = getSystemService(PowerManager::class.java)
+        // Battery restrictions and the screen for them start with Android 6
+        if (Build.VERSION.SDK_INT < 23) return steps
+        val pm = ContextCompat.getSystemService(this, PowerManager::class.java)
         steps += Step("Unrestricted battery", "Stops the phone from pausing sync and the Call button in the background.",
             pm == null || pm.isIgnoringBatteryOptimizations(packageName), "Open", appInfo,
             help = "App info → Battery → Unrestricted.")
@@ -830,7 +834,7 @@ class MainActivity : Activity() {
         val card = card()
         card.addView(switchRow("Record calls", "Sends each call's recording to the CRM, which turns it into text in the language spoken.", prefs.recordCalls) { checked ->
             prefs.recordCalls = checked
-            if (checked && !CallRecorder.hasMicPermission(this@MainActivity)) requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQUEST_RECORDINGS)
+            if (checked && !CallRecorder.hasMicPermission(this@MainActivity)) ActivityCompat.requestPermissions(this@MainActivity, arrayOf(Manifest.permission.RECORD_AUDIO), REQUEST_RECORDINGS)
             root.post { render() }
         })
         if (prefs.recordCalls) {
@@ -954,7 +958,7 @@ class MainActivity : Activity() {
         else -> e.message ?: "Something went wrong"
     }
 
-    private fun parseIso(value: String): Long? = runCatching { Instant.parse(value).toEpochMilli() }.getOrNull()
+    private fun parseIso(value: String): Long? = IsoTime.parse(value)
 
     private fun startOfToday(): Long = Calendar.getInstance().apply {
         set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
@@ -982,9 +986,9 @@ class MainActivity : Activity() {
     private fun requestNeededPermissions() {
         val wanted = mutableListOf(Manifest.permission.READ_CALL_LOG, Manifest.permission.READ_PHONE_STATE, Manifest.permission.CALL_PHONE)
         if (Build.VERSION.SDK_INT >= 33) wanted += Manifest.permission.POST_NOTIFICATIONS
-        val missing = wanted.filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
+        val missing = wanted.filter { ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED }
         if (missing.isNotEmpty()) {
-            requestPermissions(missing.toTypedArray(), 1)
+            ActivityCompat.requestPermissions(this, missing.toTypedArray(), 1)
         } else {
             SyncWorker.syncSoon(this, 0)
             DialerService.start(this)
@@ -994,7 +998,7 @@ class MainActivity : Activity() {
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == REQUEST_RECORDINGS) {
-            if (!CallRecorder.hasMicPermission(this) && !shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO)) {
+            if (!CallRecorder.hasMicPermission(this) && !ActivityCompat.shouldShowRequestPermissionRationale(this, Manifest.permission.RECORD_AUDIO)) {
                 toast("Allow “Microphone” in App info → Permissions")
                 startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
             }
@@ -1006,7 +1010,7 @@ class MainActivity : Activity() {
         if (CallSync.hasPermission(this)) SyncWorker.syncSoon(this, 0)
         if (denied.isEmpty()) {
             toast("Call tracking and the CRM Call button are on")
-        } else if (denied.any { it != Manifest.permission.POST_NOTIFICATIONS && !shouldShowRequestPermissionRationale(it) }) {
+        } else if (denied.any { it != Manifest.permission.POST_NOTIFICATIONS && !ActivityCompat.shouldShowRequestPermissionRationale(this, it) }) {
             toast("Enable “Call logs” and “Phone” in App info → Permissions")
             startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
         }

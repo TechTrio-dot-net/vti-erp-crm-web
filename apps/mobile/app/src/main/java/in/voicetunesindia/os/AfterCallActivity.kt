@@ -1,5 +1,6 @@
 package `in`.voicetunesindia.os
 
+import androidx.core.content.ContextCompat
 import android.app.Activity
 import android.app.DatePickerDialog
 import android.app.NotificationManager
@@ -32,7 +33,6 @@ import org.json.JSONObject
 import java.io.IOException
 import java.text.DateFormat
 import java.text.SimpleDateFormat
-import java.time.Instant
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
@@ -169,7 +169,7 @@ class AfterCallActivity : Activity() {
 
     /** Closes the form for good, with its reminder notification */
     private fun done() {
-        getSystemService(NotificationManager::class.java).cancel(intent.getIntExtra(EXTRA_NOTIFICATION, 0))
+        ContextCompat.getSystemService(this, NotificationManager::class.java)!!.cancel(intent.getIntExtra(EXTRA_NOTIFICATION, 0))
         finish()
     }
 
@@ -413,7 +413,7 @@ class AfterCallActivity : Activity() {
                 .put("note", noteInput.text.toString().trim())
             if (connected == true) body.put("interested", interested)
             if (interested == true) body.put("sampleShared", sampleShared)
-            if (needsFollowup) body.put("nextFollowupAt", Instant.ofEpochMilli(nextAt!!).toString()) else body.put("lostReason", lostReason)
+            if (needsFollowup) body.put("nextFollowupAt", IsoTime.of(nextAt!!)) else body.put("lostReason", lostReason)
             if (isNew) {
                 body.put("newLead", JSONObject()
                     .put("name", nameInput?.text?.toString()?.trim() ?: "")
@@ -529,7 +529,7 @@ class AfterCallActivity : Activity() {
         return ((millis + quarter - 1) / quarter) * quarter
     }
 
-    private fun parseIso(value: String): Long? = runCatching { Instant.parse(value).toEpochMilli() }.getOrNull()
+    private fun parseIso(value: String): Long? = IsoTime.parse(value)
 
     private fun formatWhen(millis: Long): String {
         val target = Calendar.getInstance().apply { timeInMillis = millis }

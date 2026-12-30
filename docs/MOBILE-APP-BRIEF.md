@@ -332,7 +332,7 @@ Errors:
 - Logs the follow-up tagged "Phone".
 - Sets last contact and the next follow-up.
 - Moves the stage: Connected / Call back → Contacted, Interested → Interested, Converted → Won (closed, with the deal value), Lost / Not interested → Lost (with the reason). A follow-up on a closed lead reopens it.
-- Open CRM screens refresh within about 8 s.
+- Open CRM screens refresh within about 20 s (hidden tabs do not poll).
 
 ---
 
