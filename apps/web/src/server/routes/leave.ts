@@ -24,6 +24,7 @@ import { HttpError, isUuid, sendError, uuidParam } from '../lib/http';
 import { addDays, isDateString, todayLocal } from '../lib/crm';
 import { MAX_UPLOAD_BYTES, getObject, putObject } from '../lib/storage';
 import { bumpSignal } from '../lib/realtime';
+import { absentOn, markedAbsent, upcomingAbsences } from '../services/absence';
 import { logActivity } from '../erp/activity';
 import {
   applicant,
@@ -338,7 +339,7 @@ router.get(
     const base = filterConditions({ ...filters, status: undefined });
     const statusIs = (s: LeaveStatus) => eq(leaveApplications.status, s);
 
-    const [counts, onLeaveToday, upcoming, departmentsSummary, calendar, unpaid] = await Promise.all([
+    const [counts, onLeaveToday, upcoming, departmentsSummary, calendar, unpaid, absent] = await Promise.all([
       db
         .select({ status: leaveApplications.status, n: sql<number>`count(*)::int`, days: sql<number>`coalesce(sum(${leaveApplications.totalDays}), 0)::float` })
         .from(leaveApplications)
@@ -366,6 +367,7 @@ router.get(
         .orderBy(asc(leaveApplications.fromDate))
         .limit(1000),
       unpaidLeave({ from: monthStart, to: monthEnd, ...unpaidScope(req.access, filters) }),
+      markedAbsent(today, today, unpaidScope(req.access, filters)),
     ]);
     const count = (s: LeaveStatus) => counts.find((c) => c.status === s)?.n ?? 0;
     const strip = (r: (typeof calendar)[number]) => present(r, { userId: req.user!.id, canDecide: false });
@@ -381,6 +383,7 @@ router.get(
         withdrawn: count('WITHDRAWN'),
         cancelled: count('CANCELLED'),
         onLeaveToday: new Set(onLeaveToday.map((r) => r.userId)).size,
+        absentToday: absent.length,
         upcoming: upcoming.length,
         unpaidDays: Math.round(unpaid.reduce((n, d) => n + d.days, 0) * 10) / 10,
         unpaidPeople: new Set(unpaid.map((d) => d.userId)).size,
@@ -393,7 +396,20 @@ router.get(
   })
 );
 
-/** Who the unpaid-leave figures cover: the approver's scope, narrowed by the employee and department filters */
+/** Who is absent on a day (today unless asked), and the absences marked ahead */
+router.get(
+  '/absent',
+  handle('Failed to load the absences', async (req, res) => {
+    requireApprover(req.access);
+    const today = todayLocal();
+    const date = isDateString(req.query.date) ? req.query.date : today;
+    const who = unpaidScope(req.access, readFilters(req.query));
+    const [rows, upcoming] = await Promise.all([absentOn(date, who), upcomingAbsences(who)]);
+    res.json({ today, date, rows, upcoming });
+  })
+);
+
+/** Who the unpaid-leave and absence figures cover: the approver's scope, narrowed by the employee and department filters */
 function unpaidScope(access: LeaveAccess, filters: ApplicationFilters) {
   const parts = [
     access.all ? undefined : access.team ? managedBy(sql`u.id`, access.userId) : sql`false`,

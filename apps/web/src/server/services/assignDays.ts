@@ -16,15 +16,21 @@ import { balancesFor, leavePolicy, leaveProfile, managedBy, recordAssignedLeave,
  * report to them or work in a department they head. Nobody assigns their own. Leave assigned here is an approved
  * leave application like any other: it comes off the balance, shows in the employee's leave history and can be
  * cancelled in Leave Management. A half day can also be recorded without taking leave.
+ *
+ * HR, Admin and Super Admin also mark coming days Absent, and remove such a mark again (CLEAR). Someone marked
+ * absent who punches in after all becomes Present.
  */
 
-export type AssignMark = 'PRESENT' | 'ABSENT' | 'LEAVE' | 'HALF_DAY' | 'WEEKLY_OFF' | 'HOLIDAY';
-const MARKS: AssignMark[] = ['PRESENT', 'ABSENT', 'LEAVE', 'HALF_DAY', 'WEEKLY_OFF', 'HOLIDAY'];
-const LABELS: Record<AssignMark, string> = { PRESENT: 'Present', ABSENT: 'Absent', LEAVE: 'On Leave', HALF_DAY: 'Half Day', WEEKLY_OFF: 'Weekly Off', HOLIDAY: 'Holiday' };
+export type AssignMark = 'PRESENT' | 'ABSENT' | 'LEAVE' | 'HALF_DAY' | 'WEEKLY_OFF' | 'HOLIDAY' | 'CLEAR';
+const MARKS: AssignMark[] = ['PRESENT', 'ABSENT', 'LEAVE', 'HALF_DAY', 'WEEKLY_OFF', 'HOLIDAY', 'CLEAR'];
+const LABELS: Record<AssignMark, string> = { PRESENT: 'Present', ABSENT: 'Absent', LEAVE: 'On Leave', HALF_DAY: 'Half Day', WEEKLY_OFF: 'Weekly Off', HOLIDAY: 'Holiday', CLEAR: 'Not absent' };
 const MAX_DATES = 62;
 const EARLIEST = '2000-01-01';
 
 export type Assigner = LeaveAccess & { manage: boolean };
+
+/** HR, Admin and Super Admin: may mark days Absent before they come */
+const marksAhead = (by: Assigner) => by.manage || by.all;
 
 /** Condition on users (u) for the employees this user sees in the list: never Super Admin or Admin */
 function listedCondition(by: Assigner) {
@@ -103,7 +109,7 @@ export async function assignCalendar(by: Assigner, userId: unknown, monthInput: 
   }
   const types = await db.select({ id: leaveTypes.id, allowHalfDay: leaveTypes.allowHalfDay }).from(leaveTypes);
   const balances = (await balancesFor(person.id, Number(month.slice(0, 4)))).map((b) => ({ ...b, allowHalfDay: !!types.find((t) => t.id === b.leaveTypeId)?.allowHalfDay }));
-  return { userId: person.id, name: person.name, month, today, days, leaveTypes: balances };
+  return { userId: person.id, name: person.name, month, today, days, leaveTypes: balances, absentAhead: marksAhead(by) };
 }
 
 export interface AssignInput {
@@ -132,8 +138,13 @@ export async function assignDays(by: Assigner, input: AssignInput) {
   // A half day is leave only when a leave type is chosen
   const isLeave = mark === 'LEAVE' || (mark === 'HALF_DAY' && !!input.leaveTypeId);
   if (from < EARLIEST) throw new HttpError(400, 'Choose a later date');
-  if (!isLeave && to > today) throw new HttpError(400, 'Only leave can be assigned for a future date');
-  if (isLeave && to > addDays(today, (await leavePolicy()).maxAdvanceDays)) throw new HttpError(400, 'That leave is too far ahead');
+  if (mark === 'CLEAR') {
+    if (!marksAhead(by)) throw new HttpError(403, 'Only HR and admins remove an advance absence');
+    if (from <= today) throw new HttpError(400, 'Only an absence marked for a coming day can be removed');
+  } else if (!isLeave && to > today && !(mark === 'ABSENT' && marksAhead(by))) {
+    throw new HttpError(400, mark === 'ABSENT' ? 'Only HR and admins mark a coming day absent' : 'Only leave or an absence can be assigned for a future date');
+  }
+  if (to > today && to > addDays(today, (await leavePolicy()).maxAdvanceDays)) throw new HttpError(400, 'That is too far ahead');
   const reason = typeof input.reason === 'string' ? input.reason.trim().slice(0, 500) : '';
 
   let type: typeof leaveTypes.$inferSelect | undefined;
@@ -166,9 +177,10 @@ export async function assignDays(by: Assigner, input: AssignInput) {
     const chosen: string[] = [];
     for (const date of dates) {
       const row = byDate.get(date);
-      const why = isLeave && offs.has(date) ? (offs.get(date) === 'HOLIDAY' ? 'Holiday' : 'Weekly off')
+      const why = (isLeave || (mark === 'ABSENT' && date > today)) && offs.has(date) ? (offs.get(date) === 'HOLIDAY' ? 'Holiday' : 'Weekly off')
         : leaves.has(date) ? (leaves.get(date)!.status === 'PENDING' ? 'Leave waiting for a decision' : 'Already on approved leave')
         : (mark === 'LEAVE' || mark === 'ABSENT') && (row?.checkInAt || row?.checkOutAt) ? 'Punched in that day'
+        : mark === 'CLEAR' && (row?.status !== 'ABSENT' || row.checkInAt || row.checkOutAt) ? 'Not marked absent'
         : null;
       if (why) skipped.push({ date, reason: why });
       else chosen.push(date);
@@ -188,6 +200,15 @@ export async function assignDays(by: Assigner, input: AssignInput) {
         remarks: `Assigned by ${actorName}`,
       });
       return { saved: chosen.length, skipped, applicationIds: applications };
+    }
+
+    if (mark === 'CLEAR') {
+      for (const date of chosen) {
+        const existing = byDate.get(date)!;
+        await tx.delete(attendance).where(eq(attendance.id, existing.id));
+        await logChange(tx, { attendanceId: null, userId: person.id, date, changedBy: by.userId, action: 'HR_CORRECTION', source: null, reason: reason || 'Advance absence removed', before: snapshot(existing), after: null });
+      }
+      return { saved: chosen.length, skipped, applicationIds: [] as string[] };
     }
 
     const status = mark as AttendanceStatus;
@@ -222,7 +243,7 @@ export async function assignDays(by: Assigner, input: AssignInput) {
     const label = LABELS[mark];
     const days = `${result.saved} day${result.saved === 1 ? '' : 's'}`;
     await notifyUsers([person.id], {
-      title: type ? `${type.name} assigned to you` : `Attendance marked ${label}`,
+      title: type ? `${type.name} assigned to you` : mark === 'CLEAR' ? 'Absence removed' : `Attendance marked ${label}`,
       body: `${actorName} marked ${days} (${period}) as ${label}${type ? ` · ${type.name}` : ''}.${reason ? ` Reason: ${reason}` : ''}`,
       type: type ? 'leave-approved' : 'attendance-entered',
       link: type ? `/leave?application=${result.applicationIds[0]}` : `/attendance?date=${from}`,

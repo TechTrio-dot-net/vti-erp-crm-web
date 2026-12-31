@@ -105,4 +105,29 @@ describe('Attendance: assigning Present and leave to employees', () => {
     expect(await appsOf(developer)).toHaveLength(0);
     await assign(hr, client, { dates: [pastMonday(2)], mark: 'LEAVE', leaveTypeId: casual, reason: 'Away' }).expect(200);
   });
+
+  it('lets HR and admins mark coming days absent, list them and remove them; managers cannot', async () => {
+    const today = todayLocal();
+    let ahead = addDays(today, 1);
+    if (isSunday(ahead)) ahead = addDays(ahead, 1);
+    await assign(manager, developer, { dates: [ahead], mark: 'ABSENT' }).expect(400);
+    for (const by of [superAdmin, admin, hr]) await assign(by, developer, { dates: [ahead], mark: 'ABSENT' }).expect(200);
+
+    const { body } = await as(hr).get(`/api/leave/absent?date=${ahead}`).expect(200);
+    expect(body.rows.map((r: { name: string }) => r.name)).toEqual(['Rahul Dev']);
+    expect(body.upcoming.map((r: { date: string }) => r.date)).toEqual([ahead]);
+    await as(developer).get('/api/leave/absent').expect(403);
+
+    await assign(manager, developer, { dates: [ahead], mark: 'CLEAR' }).expect(403);
+    await assign(hr, developer, { dates: [today], mark: 'CLEAR' }).expect(400);
+    const cleared = await assign(hr, developer, { dates: [ahead], mark: 'CLEAR' }).expect(200);
+    expect(cleared.body.saved).toBe(1);
+    expect(await rowsOf(developer)).toHaveLength(0);
+  });
+
+  it('counts those marked absent today on the dashboard', async () => {
+    await assign(hr, developer, { dates: [todayLocal()], mark: 'ABSENT' }).expect(200);
+    const { body } = await as(hr).get('/api/leave/overview').expect(200);
+    expect(body.stats.absentToday).toBe(1);
+  });
 });

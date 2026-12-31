@@ -26,11 +26,12 @@ type Calendar = {
   today: string;
   days: Day[];
   leaveTypes: Array<{ leaveTypeId: string; name: string; isPaid: boolean; available: number | null; allowHalfDay: boolean }>;
+  absentAhead: boolean;
 };
-type Mark = "PRESENT" | "LEAVE" | "HALF_DAY" | "ABSENT" | "WEEKLY_OFF" | "HOLIDAY";
+type Mark = "PRESENT" | "LEAVE" | "HALF_DAY" | "ABSENT" | "WEEKLY_OFF" | "HOLIDAY" | "CLEAR";
 type Result = { saved: number; skipped: Array<{ date: string; reason: string }> };
 
-const MARKS: Array<[Mark, string]> = [["PRESENT", "Present"], ["LEAVE", "On Leave"], ["HALF_DAY", "Half Day"], ["ABSENT", "Absent"], ["WEEKLY_OFF", "Weekly Off"], ["HOLIDAY", "Holiday"]];
+const MARKS: Array<[Mark, string]> = [["PRESENT", "Present"], ["LEAVE", "On Leave"], ["HALF_DAY", "Half Day"], ["ABSENT", "Absent"], ["WEEKLY_OFF", "Weekly Off"], ["HOLIDAY", "Holiday"], ["CLEAR", "Remove advance absence"]];
 // The half-day choice that takes no leave
 const NO_LEAVE = "none";
 const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
@@ -71,8 +72,14 @@ export function AssignDaysDialog({ userId, initialMonth, onClose, onViewRecord }
   const noLeave = mark === "HALF_DAY" && (leaveTypeId === NO_LEAVE || !types.length);
   const isLeave = mark === "LEAVE" || (mark === "HALF_DAY" && !noLeave);
   const typeId = types.some((t) => t.leaveTypeId === leaveTypeId) ? leaveTypeId : (types[0]?.leaveTypeId ?? "");
-  // Leave skips weekly offs and holidays; only leave can be assigned ahead of time
-  const open = (d: Day) => !d.leave && (isLeave ? !d.off : !!data && d.date <= data.today);
+  // Leave skips weekly offs and holidays; ahead of time only leave, or (HR and admins) an absence, can be set
+  const open = (d: Day) => {
+    if (!data || d.leave) return false;
+    if (isLeave) return !d.off;
+    const ahead = d.date > data.today;
+    if (mark === "CLEAR") return ahead && d.status === "ABSENT";
+    return !ahead || (mark === "ABSENT" && data.absentAhead && !d.off);
+  };
   const working = (d: Day) => !d.off && open(d);
   const days = data?.days ?? [];
   const chosen = days.filter((d) => picked.has(d.date) && open(d)).map((d) => d.date);
@@ -181,7 +188,7 @@ export function AssignDaysDialog({ userId, initialMonth, onClose, onViewRecord }
               <div className="space-y-1.5">
                 <Label htmlFor="assign-mark">Mark as</Label>
                 <select id="assign-mark" className={`${selectCls} w-full`} value={mark} onChange={(e) => setMark(e.target.value as Mark)}>
-                  {MARKS.filter(([v]) => data.leaveTypes.length || v !== "LEAVE").map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+                  {MARKS.filter(([v]) => (v !== "LEAVE" || data.leaveTypes.length > 0) && (v !== "CLEAR" || data.absentAhead)).map(([v, l]) => <option key={v} value={v}>{l}</option>)}
                 </select>
               </div>
               {(isLeave || mark === "HALF_DAY") && (

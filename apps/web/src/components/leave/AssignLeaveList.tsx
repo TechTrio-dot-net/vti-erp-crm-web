@@ -29,7 +29,7 @@ export function AssignLeaveList() {
       <div className="flex flex-wrap items-center gap-2 px-5 py-3 border-b border-border/50">
         <p className="text-[15px] font-semibold">Employees</p>
         <span className="badge badge-gray">{shown.length}</span>
-        <span className="text-xs text-muted-foreground">Click a name to assign leave or attendance, for past days too.</span>
+        <span className="text-xs text-muted-foreground">Click a name to assign leave or attendance, for past or coming days.</span>
         <Input type="search" className="h-9 w-48 ml-auto" placeholder="Search employee" value={search} onChange={(e) => setSearch(e.target.value)} aria-label="Search employee" />
       </div>
       {shown.length === 0 ? <p className="py-10 text-center text-sm text-muted-foreground">No employees to show</p> : (

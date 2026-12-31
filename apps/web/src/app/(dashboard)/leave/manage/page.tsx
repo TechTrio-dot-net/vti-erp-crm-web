@@ -4,7 +4,7 @@ import { useMemo, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useQuery } from "@tanstack/react-query";
-import { CalendarCheck, CalendarClock, CalendarOff, CalendarX, ChevronLeft, ChevronRight, Hourglass, Plane, Settings2 } from "lucide-react";
+import { CalendarCheck, CalendarClock, CalendarOff, CalendarX, ChevronLeft, ChevronRight, Hourglass, Plane, Settings2, UserX } from "lucide-react";
 import { api } from "@/lib/api";
 import { fmtDate } from "@/lib/crm";
 import { LEAVE_STATUS, approverRemarks, decidedBy, durationText, leaveDates, shortDay, useCanApproveLeave, type LeaveApplication, type LeaveStatus } from "@/lib/leave";
@@ -17,10 +17,11 @@ import { LeaveActionButtons, LeaveApplicationDialog, LeaveStatusBadge } from "@/
 import { LeaveHistory } from "@/components/leave/LeaveHistory";
 import { UnpaidLeaveReport } from "@/components/leave/UnpaidLeaveReport";
 import { AssignLeaveList } from "@/components/leave/AssignLeaveList";
+import { AbsentList } from "@/components/leave/AbsentList";
 
 type Overview = {
   today: string; month: string; monthStart: string; monthEnd: string;
-  stats: { pending: number; approved: number; rejected: number; withdrawn: number; cancelled: number; onLeaveToday: number; upcoming: number; unpaidDays: number; unpaidPeople: number };
+  stats: { pending: number; approved: number; rejected: number; withdrawn: number; cancelled: number; onLeaveToday: number; absentToday: number; upcoming: number; unpaidDays: number; unpaidPeople: number };
   onLeaveToday: LeaveApplication[]; upcoming: LeaveApplication[];
   departments: Array<{ department: string; pending: number; approved: number; rejected: number; approvedDays: number; onLeaveToday: number }>;
   calendar: LeaveApplication[];
@@ -180,9 +181,10 @@ export default function LeaveManagementPage() {
       </FilterBar>
 
       {!o ? <LoadingBlock rows={2} /> : (
-        <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3 stagger">
+        <div className="grid grid-cols-2 md:grid-cols-4 2xl:grid-cols-7 gap-3 stagger">
           <StatCard label="Pending Requests" value={o.stats.pending} icon={Hourglass} tone="amber" onClick={() => setParam({ status: "PENDING" })} active={filters.status === "PENDING"} />
           <StatCard label="On Leave Today" value={o.stats.onLeaveToday} icon={Plane} tone="purple" />
+          <StatCard label="Absent Today" value={o.stats.absentToday} icon={UserX} tone="red" />
           <StatCard label="Upcoming (30 days)" value={o.stats.upcoming} icon={CalendarClock} tone="sky" />
           <StatCard label="Approved" value={o.stats.approved} icon={CalendarCheck} tone="green" onClick={() => setParam({ status: "APPROVED" })} active={filters.status === "APPROVED"} />
           <StatCard label="Rejected" value={o.stats.rejected} icon={CalendarX} tone="red" onClick={() => setParam({ status: "REJECTED" })} active={filters.status === "REJECTED"} />
@@ -195,6 +197,7 @@ export default function LeaveManagementPage() {
           <TabsTrigger value="employees">Employees</TabsTrigger>
           <TabsTrigger value="requests">Requests{pending.length ? ` (${pending.length})` : ""}</TabsTrigger>
           <TabsTrigger value="today">On leave today</TabsTrigger>
+          <TabsTrigger value="absent">Absent</TabsTrigger>
           <TabsTrigger value="upcoming">Upcoming</TabsTrigger>
           <TabsTrigger value="calendar">Calendar</TabsTrigger>
           <TabsTrigger value="departments">Departments</TabsTrigger>
@@ -222,6 +225,10 @@ export default function LeaveManagementPage() {
           {!o ? <LoadingBlock rows={3} /> : (
             <LeaveHistory title={`On leave today · ${shortDay(o.today)}`} rows={o.onLeaveToday} columns={columns.filter((c) => !["applied", "actions", "by"].includes(c.key))} empty="Nobody is on approved leave today" onOpen={(a) => setParam({ application: a.id })} />
           )}
+        </TabsContent>
+
+        <TabsContent value="absent">
+          <AbsentList query={new URLSearchParams(Object.entries({ userId: filters.userId, departmentId: filters.departmentId, designation: filters.designation }).filter(([, v]) => v)).toString()} />
         </TabsContent>
 
         <TabsContent value="upcoming">

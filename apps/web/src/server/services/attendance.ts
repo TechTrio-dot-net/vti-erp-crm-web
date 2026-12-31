@@ -526,7 +526,7 @@ export const snapshot = (row: Pick<Row, 'checkInAt' | 'checkOutAt' | 'breakMinut
 
 export async function logChange(
   tx: Tx,
-  entry: { attendanceId: string; userId: string; date: string; changedBy: string; action: AttendanceChangeAction; source: AttendanceSource | null; reason: string | null; before: AttendanceSnapshot | null; after: AttendanceSnapshot | null }
+  entry: { attendanceId: string | null; userId: string; date: string; changedBy: string; action: AttendanceChangeAction; source: AttendanceSource | null; reason: string | null; before: AttendanceSnapshot | null; after: AttendanceSnapshot | null }
 ) {
   await tx.insert(attendanceChanges).values(entry);
 }
